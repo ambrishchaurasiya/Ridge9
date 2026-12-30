@@ -1,0 +1,211 @@
+import * as THREE from 'three';
+import { WATER_LEVEL, WORLD_SIZE } from '../world/constants';
+import type { PbrTextureSet } from '../world/proceduralTextures';
+
+/**
+ * Full procedural PBR terrain shader built on MeshStandardMaterial.onBeforeCompile
+ * so Three.js shadows, golden-hour directional/hemi lights, searchlight SpotLight,
+ * and exponential fog all work seamlessly with zero extra render passes.
+ *
+ * Features:
+ * - Biome blending (alpine meadow, pine-needle floor, damp mossy scree, high-elevation frost)
+ * - Triplanar stratified granite on steep rock slopes (zero vertical UV stretching)
+ * - High-frequency micro-detail & normal perturbation sharp at 4.0x binocular zoom
+ * - Seamless South logging road splatting with gravel shoulders & damp wheel ruts
+ * - Glossy darkened wet shoreline band (water level up to ~1.25m, noise-modulated)
+ * - Darkened ground-contact dirt/moss around tower, cabin, and radio pads
+ */
+export function createTerrainPbrMaterial(
+  splatMap: THREE.DataTexture,
+  rockDetail: PbrTextureSet,
+  groundMicro: THREE.CanvasTexture,
+): THREE.MeshStandardMaterial {
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 1.0,
+    metalness: 0.02,
+  });
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uSplatMap = { value: splatMap };
+    shader.uniforms.uRockMap = { value: rockDetail.map };
+    shader.uniforms.uRockRoughMap = { value: rockDetail.roughnessMap };
+    shader.uniforms.uRockNormalMap = { value: rockDetail.normalMap };
+    shader.uniforms.uMicroMap = { value: groundMicro };
+    shader.uniforms.uWorldSize = { value: WORLD_SIZE };
+    shader.uniforms.uWaterLevel = { value: WATER_LEVEL };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNormal;
+        `,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        /* glsl */ `
+        #include <worldpos_vertex>
+        vec4 r9World = modelMatrix * vec4(transformed, 1.0);
+        vTerrainWorldPos = r9World.xyz;
+        vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+        `,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        uniform sampler2D uSplatMap;
+        uniform sampler2D uRockMap;
+        uniform sampler2D uRockRoughMap;
+        uniform sampler2D uRockNormalMap;
+        uniform sampler2D uMicroMap;
+        uniform float uWorldSize;
+        uniform float uWaterLevel;
+
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNormal;
+
+        vec3 r9TriWeights(vec3 n) {
+          vec3 w = abs(n);
+          w = pow(w, vec3(4.0));
+          return w / max(w.x + w.y + w.z, 0.0001);
+        }
+
+        vec3 r9SampleTriplanar(sampler2D tex, vec3 p, vec3 w, float scale) {
+          vec3 cx = texture2D(tex, p.zy * scale).rgb;
+          vec3 cy = texture2D(tex, p.xz * scale).rgb;
+          vec3 cz = texture2D(tex, p.xy * scale).rgb;
+          return cx * w.x + cy * w.y + cz * w.z;
+        }
+        `,
+      )
+      .replace(
+        '#include <color_fragment>',
+        /* glsl */ `
+        #include <color_fragment>
+        vec3 r9P = vTerrainWorldPos;
+        vec3 r9N = normalize(vTerrainWorldNormal);
+        vec3 r9W = r9TriWeights(r9N);
+        float r9Slope = 1.0 - clamp(r9N.y, 0.0, 1.0);
+        float r9Elev = r9P.y;
+
+        // World UV into splat map (R=road, G=wheel ruts, B=moisture, A=pad clearing)
+        vec2 splatUv = vec2(
+          (r9P.x + uWorldSize * 0.5) / uWorldSize,
+          1.0 - (r9P.z + uWorldSize * 0.5) / uWorldSize
+        );
+        vec4 r9Splat = texture2D(uSplatMap, splatUv);
+
+        // Multi-scale rotated ground micro-detail so distant slopes stay crisp without repetition
+        vec2 r9UvRot = mat2(0.80, -0.60, 0.60, 0.80) * r9P.xz;
+        float mCoarse = texture2D(uMicroMap, r9P.xz * 0.0065).r;
+        float mMid    = texture2D(uMicroMap, r9UvRot * 0.024).r;
+        float mFine   = texture2D(uMicroMap, r9P.xz * 0.095).r;
+        float microShade = mix(0.90, 1.10, mMid * 0.6 + mFine * 0.4);
+
+        // Triplanar stratified granite sampling (two scales to kill tiling!)
+        vec3 rockMacro = r9SampleTriplanar(uRockMap, r9P, r9W, 0.014);
+        vec3 rockMicro = r9SampleTriplanar(uRockMap, r9P, r9W, 0.052);
+        vec3 rockCol = mix(rockMacro, rockMicro, 0.36);
+        vec3 rockWarmTint = vec3(1.12, 0.98, 0.86);
+        vec3 rockCoolTint = vec3(0.88, 0.87, 0.89);
+        rockCol *= mix(rockWarmTint, rockCoolTint, smoothstep(0.32, 0.78, mCoarse));
+
+        // Base biome palette (linear-friendly values)
+        vec3 lakeBedCol    = vec3(0.055, 0.075, 0.068);
+        vec3 drySandCol    = vec3(0.36, 0.25, 0.15) * microShade;
+        vec3 wetSandCol    = vec3(0.11, 0.082, 0.055) * mix(0.90, 1.10, mFine);
+        vec3 meadowCol     = mix(vec3(0.145, 0.195, 0.075), vec3(0.20, 0.22, 0.092), mCoarse) * microShade;
+        vec3 forestFloor   = mix(vec3(0.084, 0.125, 0.054), vec3(0.122, 0.110, 0.058), mMid * 0.65) * microShade;
+        vec3 dampSoilCol   = vec3(0.098, 0.080, 0.058) * microShade;
+        vec3 frostCol      = vec3(0.56, 0.54, 0.52) * mix(0.92, 1.08, mFine);
+        vec3 gravelRoadCol = vec3(0.28, 0.18, 0.105) * mix(0.88, 1.12, mFine);
+        vec3 rutDirtCol    = vec3(0.14, 0.088, 0.050) * mix(0.90, 1.10, mMid);
+        vec3 shoulderCol   = vec3(0.21, 0.155, 0.10) * microShade;
+
+        // Elevation-based biome transition
+        vec3 r9Alb = lakeBedCol;
+        r9Alb = mix(r9Alb, drySandCol, smoothstep(uWaterLevel - 0.7, uWaterLevel + 0.9, r9Elev));
+        vec3 lowVeg = mix(meadowCol, forestFloor, smoothstep(0.35, 0.75, mCoarse));
+        r9Alb = mix(r9Alb, lowVeg, smoothstep(uWaterLevel + 1.0, uWaterLevel + 5.2, r9Elev));
+
+        // Transition toward darker conifer needle floor across mid slopes
+        float forestMix = smoothstep(14.0, 48.0, r9Elev) * (1.0 - smoothstep(115.0, 165.0, r9Elev));
+        r9Alb = mix(r9Alb, forestFloor, forestMix * 0.56);
+
+        // Moisture hollows & mossy scree darken soil
+        float moistMix = clamp(r9Splat.b * (1.0 - r9Slope * 1.4), 0.0, 1.0);
+        r9Alb = mix(r9Alb, dampSoilCol, moistMix * 0.52);
+
+        // Steep cliff faces blend smoothly to triplanar granite (zero stretch!)
+        float highRockBias = smoothstep(105.0, 178.0, r9Elev) * 0.55;
+        float rockMask = clamp(smoothstep(0.14, 0.36, r9Slope + highRockBias * 0.28), 0.0, 1.0);
+        float rockAO = mix(0.80, 1.05, smoothstep(0.2, 0.8, rockMacro.r));
+        r9Alb = mix(r9Alb, rockCol * rockAO, rockMask);
+
+        // Subtle high-elevation frost / mineral dusting on tallest distant ridge peaks
+        float frostMask = smoothstep(155.0, 235.0, r9Elev + (mCoarse - 0.5) * 32.0) * smoothstep(0.08, 0.52, r9N.y);
+        r9Alb = mix(r9Alb, frostCol, frostMask * 0.60);
+
+        // Ground contact dirt/gravel pads under tower, cabin, and radio shed
+        float padMix = r9Splat.a * (1.0 - smoothstep(0.26, 0.45, r9Slope));
+        r9Alb = mix(r9Alb, shoulderCol * 0.84, padMix * 0.68);
+
+        // Seamless South winding dirt logging road with gravel shoulders & damp twin wheel ruts
+        float roadAmt = r9Splat.r * smoothstep(uWaterLevel + 0.4, uWaterLevel + 1.4, r9Elev);
+        float shoulderEdge = smoothstep(0.04, 0.42, roadAmt);
+        float coreRoad = smoothstep(0.32, 0.82, roadAmt);
+        float ruts = r9Splat.g * coreRoad;
+        r9Alb = mix(r9Alb, shoulderCol, shoulderEdge * 0.78);
+        r9Alb = mix(r9Alb, gravelRoadCol, coreRoad * 0.92);
+        r9Alb = mix(r9Alb, rutDirtCol, ruts * 0.85);
+
+        // Glossy darkened wet shoreline band (water level up to ~1.25m, organic noise edge!)
+        float wetEdge = uWaterLevel + 1.15 + (mMid - 0.5) * 0.62;
+        float wetMask = (1.0 - smoothstep(wetEdge - 0.45, wetEdge + 0.28, r9Elev)) * smoothstep(uWaterLevel - 1.2, uWaterLevel - 0.25, r9Elev);
+        float wetBand = clamp(wetMask, 0.0, 1.0);
+        r9Alb = mix(r9Alb, wetSandCol, wetBand * 0.82);
+
+        // Gentle macro slope AO darkening in concavities/under cliffs
+        r9Alb *= mix(1.0, 0.84, smoothstep(0.18, 0.65, r9Slope) * (1.0 - rockMask * 0.5));
+
+        diffuseColor.rgb = r9Alb;
+        `,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        /* glsl */ `
+        #include <roughnessmap_fragment>
+        float r9RockRough = r9SampleTriplanar(uRockRoughMap, r9P, r9W, 0.022).g;
+        float r9Rough = mix(0.95, 0.90, mFine);
+        r9Rough = mix(r9Rough, max(0.84, r9RockRough), rockMask);
+        r9Rough = mix(r9Rough, 0.74, ruts * 0.8);
+        r9Rough = mix(r9Rough, 0.22, wetBand * 0.90); // Glossy wet shoreline catching sky/sun!
+        roughnessFactor = clamp(r9Rough, 0.18, 0.98);
+        `,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        /* glsl */ `
+        #include <normal_fragment_maps>
+        // Gentle un-normalized distance-attenuated triplanar normal detail (zero backlit sparkles!)
+        float r9CamDist = length(vViewPosition);
+        float r9DetailFade = 1.0 - smoothstep(90.0, 520.0, r9CamDist) * 0.65;
+        vec3 tnX = texture2D(uRockNormalMap, r9P.zy * 0.032).xyz * 2.0 - 1.0;
+        vec3 tnY = texture2D(uRockNormalMap, r9P.xz * 0.032).xyz * 2.0 - 1.0;
+        vec3 tnZ = texture2D(uRockNormalMap, r9P.xy * 0.032).xyz * 2.0 - 1.0;
+        vec3 triRaw = vec3(0.0, tnX.y, tnX.x) * r9W.x + vec3(tnY.x, 0.0, tnY.y) * r9W.y + vec3(tnZ.x, tnZ.y, 0.0) * r9W.z;
+        float nStrength = mix(0.06, 0.28, rockMask) * (1.0 - wetBand * 0.75) * r9DetailFade;
+        normal = normalize(normal + mat3(viewMatrix) * (triRaw * nStrength));
+        `,
+      );
+  };
+
+  material.customProgramCacheKey = () => 'ridge9-terrain-pbr-triplanar-v1';
+  return material;
+}

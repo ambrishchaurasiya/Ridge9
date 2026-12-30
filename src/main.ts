@@ -17,6 +17,7 @@ import { createSectorMap } from './ui/sectorMap';
 import { TOWER_DECK_Y, TOWER_POS } from './world/constants';
 import { createLake } from './world/lake';
 import { createLandmarks } from './world/landmarks';
+import { createProceduralTextureLibrary } from './world/proceduralTextures';
 import { createSkyDome } from './world/sky';
 import { createTerrainMesh } from './world/terrain';
 import { createLookoutTower } from './world/tower';
@@ -29,6 +30,7 @@ export interface Ridge9DebugHandle {
   setFpsVisible: (visible: boolean) => void;
   setMenuVisible: (visible: boolean) => void;
   getTelemetry: () => ReturnType<PlayerController['getTelemetry']>;
+  getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number };
   snapToolsNow: () => void;
 }
 
@@ -57,7 +59,10 @@ function bootstrap(): void {
     2200,
   );
 
-  // 2. Lighting & Atmospheric Sky
+  // 2. Pure-code Seamless Procedural PBR & Alpha-Cut Texture Library
+  const textures = createProceduralTextureLibrary();
+
+  // 3. Lighting & Atmospheric Sky
   const lighting = createGoldenHourLighting(
     scene,
     new THREE.Vector3(TOWER_POS.x, TOWER_DECK_Y, TOWER_POS.z),
@@ -66,23 +71,23 @@ function bootstrap(): void {
   const sky = createSkyDome(lighting.sunDirection);
   scene.add(sky.mesh);
 
-  // 3. World: Valley Terrain, Central Lake, Forest & Rocks, Landmarks, Fire Lookout Tower
-  const terrain = createTerrainMesh();
-  scene.add(terrain);
+  // 4. World: Domain-Warped Terrain, Lake, Alpha-Cut Forest & Clutter, Landmarks, Tower
+  const terrain = createTerrainMesh(textures);
+  scene.add(terrain.mesh);
 
   const lake = createLake(lighting.sunDirection, lighting.fog.color, lighting.fog.density);
   scene.add(lake.mesh);
 
-  const forest = createForestAndRocks();
+  const forest = createForestAndRocks(textures);
   scene.add(forest.group);
 
-  const landmarks = createLandmarks();
+  const landmarks = createLandmarks(textures);
   scene.add(landmarks.group);
 
-  const tower = createLookoutTower();
+  const tower = createLookoutTower(textures);
   scene.add(tower.group);
 
-  // 4. Audio & Gameplay Systems
+  // 5. Audio & Gameplay Systems
   const sound = new SoundEngine();
   const player = new PlayerController(camera);
   const tools = new LookoutTools(scene, camera);
@@ -90,7 +95,7 @@ function bootstrap(): void {
   const shiftClock = new ShiftClock();
   void anomalyManager;
 
-  // 5. Minimal UI
+  // 6. Minimal UI
   const hud = createHud(uiRoot);
   const sectorMap = createSectorMap();
   void sectorMap;
@@ -105,7 +110,7 @@ function bootstrap(): void {
     input.requestPointerLock();
   });
 
-  // 6. Input Handling
+  // 7. Input Handling
   let currentFovScale = 1.0;
 
   const input = new InputManager(canvas, {
@@ -132,7 +137,6 @@ function bootstrap(): void {
     },
   });
 
-  // Click canvas directly after entering to smoothly re-lock pointer
   canvas.addEventListener('click', () => {
     if (enteredOnce && !input.state.pointerLocked) {
       sound.unlock();
@@ -140,12 +144,12 @@ function bootstrap(): void {
     }
   });
 
-  // 7. Resize Handling
+  // 8. Resize Handling
   const resize = attachResizeHandler(renderer, camera, (w, h) => {
     postProcessing.setSize(w, h);
   });
 
-  // 8. Debug / inspection bridge for automated verification shots
+  // 9. Debug / inspection bridge
   window.__RIDGE9_DEBUG__ = {
     setPose(x, z, headingDeg, pitchDeg) {
       player.setPose(x, z, headingDeg, pitchDeg);
@@ -165,6 +169,14 @@ function bootstrap(): void {
     getTelemetry() {
       return player.getTelemetry();
     },
+    getRenderStats() {
+      return {
+        calls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        trees: forest.treeCount,
+        clutter: forest.clutterCount,
+      };
+    },
     snapToolsNow() {
       const z = debugZoomOverride ?? input.state.zoomHeld;
       for (let i = 0; i < 40; i++) {
@@ -173,7 +185,7 @@ function bootstrap(): void {
     },
   };
 
-  // 9. Main Render Loop
+  // 10. Main Render Loop
   let rafId = 0;
   let lastTime = performance.now();
   let elapsedTime = 0;
@@ -197,14 +209,16 @@ function bootstrap(): void {
     player.update(dt, input.state, toolsState.swayPitch, toolsState.swayYaw);
 
     const telemetry = player.getTelemetry();
-    hud.update(telemetry, toolsState.zoomAmount, dt);
-
     postProcessing.render(scene, camera);
+
+    hud.update(telemetry, toolsState.zoomAmount, dt, {
+      calls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
+    });
   };
 
   rafId = requestAnimationFrame(tick);
 
-  // Clean up on page unload
   window.addEventListener('beforeunload', () => {
     cancelAnimationFrame(rafId);
     resize.dispose();
@@ -217,12 +231,8 @@ function bootstrap(): void {
     forest.dispose();
     lake.dispose();
     sky.dispose();
-    terrain.geometry.dispose();
-    if (Array.isArray(terrain.material)) {
-      terrain.material.forEach((m) => m.dispose());
-    } else {
-      terrain.material.dispose();
-    }
+    terrain.dispose();
+    textures.dispose();
     lighting.dispose();
     postProcessing.dispose();
     sound.dispose();

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createTerrainPbrMaterial } from '../shaders/terrainShader';
 import {
   LAKE_CENTER,
   LAKE_RADIUS_X,
@@ -10,10 +11,11 @@ import {
   WORLD_SIZE,
 } from './constants';
 import { fbm2D, lerp, ridgedFbm2D, smoothstep } from './noise';
+import type { ProceduralTextureLibrary } from './proceduralTextures';
 
-export interface RoadSample {
-  x: number;
-  z: number;
+export interface RoadQuery {
+  distance: number;
+  signedOffset: number; // Negative/positive across road width for twin wheel rut math
 }
 
 // Precomputed winding south logging road polyline for fast deterministic distance queries
@@ -32,19 +34,22 @@ const ROAD_CONTROL_POINTS = [
 ];
 
 const roadCurve2D = new THREE.SplineCurve(ROAD_CONTROL_POINTS);
-const ROAD_SAMPLES: THREE.Vector2[] = roadCurve2D.getSpacedPoints(120);
+const ROAD_SAMPLES: THREE.Vector2[] = roadCurve2D.getSpacedPoints(140);
 
-export const ROAD_HALF_WIDTH = 6.2;
+export const ROAD_HALF_WIDTH = 5.4;
 
 export function getRoadPoints(): readonly THREE.Vector2[] {
   return ROAD_SAMPLES;
 }
 
-export function getRoadDistance(x: number, z: number): number {
-  // Quick bounding reject for non-south areas
-  if (z < 36 || z > 780 || x < -170 || x > 210) return 9999;
+export function queryRoad(x: number, z: number): RoadQuery {
+  if (z < 34 || z > 780 || x < -175 || x > 215) {
+    return { distance: 9999, signedOffset: 9999 };
+  }
 
   let minDistSq = Infinity;
+  let signedBest = 9999;
+
   for (let i = 0; i < ROAD_SAMPLES.length - 1; i++) {
     const a = ROAD_SAMPLES[i];
     const b = ROAD_SAMPLES[i + 1];
@@ -57,9 +62,18 @@ export function getRoadDistance(x: number, z: number): number {
     const dx = x - px;
     const dz = z - pz;
     const dSq = dx * dx + dz * dz;
-    if (dSq < minDistSq) minDistSq = dSq;
+    if (dSq < minDistSq) {
+      minDistSq = dSq;
+      const abLen = Math.sqrt(abLenSq) || 1;
+      const cross = (abx * dz - abz * dx) / abLen;
+      signedBest = cross;
+    }
   }
-  return Math.sqrt(minDistSq);
+  return { distance: Math.sqrt(minDistSq), signedOffset: signedBest };
+}
+
+export function getRoadDistance(x: number, z: number): number {
+  return queryRoad(x, z).distance;
 }
 
 /**
@@ -70,9 +84,9 @@ export function getLakeNormalizedDistance(x: number, z: number): number {
   const dz = z - LAKE_CENTER.z;
   const angle = Math.atan2(dz, dx);
   const wobble =
-    0.11 * Math.sin(angle * 3 + 0.6) +
+    0.12 * Math.sin(angle * 3 + 0.6) +
     0.07 * Math.cos(angle * 5 - 1.1) +
-    0.06 * fbm2D(x * 0.006, z * 0.006, 2);
+    0.07 * fbm2D(x * 0.006, z * 0.006, 2);
   const nx = dx / (LAKE_RADIUS_X * (1 + wobble));
   const nz = dz / (LAKE_RADIUS_Z * (1 + wobble));
   return Math.sqrt(nx * nx + nz * nz);
@@ -82,33 +96,49 @@ function getBaseTerrainHeight(x: number, z: number): number {
   const r = Math.hypot(x, z);
 
   // Subtle valley rolling floor
-  const floorNoise = fbm2D(x * 0.0032 + 11.4, z * 0.0032 - 7.1, 4) * 7.5;
+  const floorNoise = fbm2D(x * 0.0032 + 11.4, z * 0.0032 - 7.1, 4) * 7.2;
   let h = 6.0 + floorNoise;
 
-  // 360° mountain ridges encircling the valley starting past ~315m
-  const ringFactor = smoothstep(265, 930, r);
-  const ringAngle = Math.atan2(x, -z); // 0 = N, pi/2 = E, pi = S, -pi/2 = W
-  const ridgeDetail = ridgedFbm2D(x * 0.0021 + 3.1, z * 0.0021 + 8.7, 5);
-  const macroLobe = 0.72 + 0.28 * Math.sin(ringAngle * 4 + 0.8) + 0.16 * Math.cos(ringAngle * 7 - 0.5);
+  // Domain-warped coordinates for dramatic geological ridges & erosion couloirs
+  const warpX = fbm2D(x * 0.0018 + 2.4, z * 0.0018 - 5.1, 3) * 145;
+  const warpZ = fbm2D(x * 0.0018 - 6.2, z * 0.0018 + 3.8, 3) * 145;
+  const wx = x + warpX;
+  const wz = z + warpZ;
 
-  // Slight saddle in the WSW direction (~254° = -1.85 rad) so golden-hour sun pours into the valley
+  // 360° mountain ridges encircling the valley starting past ~270m
+  const ringFactor = smoothstep(260, 930, r);
+  const ringAngle = Math.atan2(x, -z);
+  const ridgeMain = ridgedFbm2D(wx * 0.0020 + 3.1, wz * 0.0020 + 8.7, 5);
+  const ridgeCrest = ridgedFbm2D(wx * 0.0044 - 7.2, wz * 0.0044 + 4.5, 4);
+
+  // Subtle radial erosion gullies carving sharp alpine chutes down the mountainsides
+  const gullyFreq = 0.011;
+  const gully = Math.pow(1 - Math.abs(fbm2D(wx * gullyFreq, wz * gullyFreq, 3)), 2.2);
+  const gullyDepth = smoothstep(330, 820, r) * (1 - smoothstep(890, 995, r)) * gully * 28;
+
+  const macroLobe =
+    0.76 +
+    0.24 * Math.sin(ringAngle * 4 + 0.8) +
+    0.16 * Math.cos(ringAngle * 7 - 0.5) +
+    0.10 * Math.sin(ringAngle * 3 - 1.2);
+
+  // Slight saddle in the WSW direction (~254°) so golden-hour sun pours into the valley
   const sunAz = (254 * Math.PI) / 180;
   const angDiff = Math.atan2(Math.sin(ringAngle - sunAz), Math.cos(ringAngle - sunAz));
   const sunSaddle = 1.0 - 0.34 * Math.exp(-(angDiff * angDiff) / 0.22);
 
-  // Second slight rise in north/east so lake + radio tower sit against layered peaks
-  const mountainHeight = (165 + ridgeDetail * 210) * macroLobe * sunSaddle;
-  h += ringFactor * ringFactor * mountainHeight;
+  const mountainHeight = (152 + ridgeMain * 218 + ridgeCrest * 58) * macroLobe * sunSaddle;
+  h += ringFactor * ringFactor * mountainHeight - gullyDepth * ringFactor;
 
-  // Gentle secondary foothill ripples in the mid-distance
-  const foothillMask = smoothstep(220, 420, r) * (1 - smoothstep(680, 960, r));
-  h += foothillMask * (fbm2D(x * 0.006 - 4.2, z * 0.006 + 5.3, 3) * 14 + 6);
+  // Subtle foothill spurs in the mid-distance
+  const foothillMask = smoothstep(210, 420, r) * (1 - smoothstep(690, 960, r));
+  h += foothillMask * (fbm2D(wx * 0.0055 - 4.2, wz * 0.0055 + 5.3, 3) * 14 + 5);
 
   // Carve the central flattened basin & alpine lake
   const lakeNorm = getLakeNormalizedDistance(x, z);
   const basinFlatten = 1 - smoothstep(0.85, 1.48, lakeNorm);
   const basinTarget = lerp(3.4, 6.2, smoothstep(0.95, 1.42, lakeNorm));
-  h = lerp(h, basinTarget + floorNoise * 0.2, basinFlatten * 0.82);
+  h = lerp(h, basinTarget + floorNoise * 0.18, basinFlatten * 0.84);
 
   if (lakeNorm < 1.16) {
     const bedDepth = lerp(-6.6, 0.2, smoothstep(0.15, 1.0, lakeNorm));
@@ -116,42 +146,42 @@ function getBaseTerrainHeight(x: number, z: number): number {
     h = lerp(h, bedDepth + fbm2D(x * 0.02, z * 0.02, 2) * 0.45, shoreBlend);
   }
 
-  // Smooth elevated rocky promontory supporting the Ridge 9 lookout tower at (0, 0)
+  // Strictly preserve flattened anchor pads:
+  // 1) Central lookout tower rocky promontory at (0, 0)
   const towerDist = Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z);
   const towerPlateau = 1 - smoothstep(10.5, 42.0, towerDist);
   h = lerp(h, TOWER_GROUND_Y, towerPlateau);
 
-  // Ensure northern shore cabin pad sits cleanly above water level with a flat yard
+  // 2) North shore cabin pad
   const cabinDist = Math.hypot(x - LANDMARKS.cabin.x, z - LANDMARKS.cabin.z);
   const cabinPad = 1 - smoothstep(11.0, 32.0, cabinDist);
   h = lerp(h, LANDMARKS.cabin.padY, cabinPad);
 
-  // Raise East ridge shoulder for the radio tower (prominent silhouette against eastern peaks)
+  // 3) East ridge radio tower shoulder & pad
   const radioDist = Math.hypot(x - LANDMARKS.radioTower.x, z - LANDMARKS.radioTower.z);
   const radioShoulder = 1 - smoothstep(16.0, 125.0, radioDist);
   h = Math.max(h, lerp(h, LANDMARKS.radioTower.padY - 4.0, radioShoulder * 0.92));
   const radioPad = 1 - smoothstep(13.0, 42.0, radioDist);
   h = lerp(h, LANDMARKS.radioTower.padY, radioPad);
 
-  // Sculpt West cliff bench beneath the cantilevered rock overhang
+  // 4) West cliff overhang bench
   const cliffDist = Math.hypot(x - LANDMARKS.cliffOverhang.x, z - LANDMARKS.cliffOverhang.z);
   const cliffPad = 1 - smoothstep(20.0, 75.0, cliffDist);
-  h = lerp(h, LANDMARKS.cliffOverhang.padY, cliffPad * 0.78);
+  h = lerp(h, LANDMARKS.cliffOverhang.padY, cliffPad * 0.80);
 
   return h;
 }
 
 /**
  * Primary exported height query shared by terrain mesh, lake depth,
- * trees, rocks, tower footings, and landmarks.
+ * trees, boulders, tower footings, and landmarks.
  */
 export function getTerrainHeight(x: number, z: number): number {
   let h = getBaseTerrainHeight(x, z);
 
-  // Slightly smooth/flatten terrain along the southern winding logging road
+  // Smoothly grade the southern winding logging road into the hillside (zero raised ribbon needed)
   const roadDist = getRoadDistance(x, z);
   if (roadDist < ROAD_HALF_WIDTH + 9.0) {
-    // Keep road gently terraced without deep trenches
     const smoothT = 1 - smoothstep(ROAD_HALF_WIDTH - 0.5, ROAD_HALF_WIDTH + 9.0, roadDist);
     const localAvg =
       (getBaseTerrainHeight(x + 5, z) +
@@ -159,7 +189,7 @@ export function getTerrainHeight(x: number, z: number): number {
         getBaseTerrainHeight(x, z + 5) +
         getBaseTerrainHeight(x, z - 5)) *
       0.25;
-    h = lerp(h, localAvg, smoothT * 0.72);
+    h = lerp(h, localAvg, smoothT * 0.78);
   }
 
   return h;
@@ -174,113 +204,115 @@ export function getTerrainNormal(x: number, z: number, out = new THREE.Vector3()
   return out.set(hL - hR, 2 * e, hD - hU).normalize();
 }
 
-export function createTerrainMesh(): THREE.Mesh {
-  const segments = 220;
+/**
+ * Generates a 512x512 RGBA DataTexture terrain splat map covering the 2000x2000m world:
+ * R = seamless logging road mask (soft gravel shoulder -> compacted dirt core)
+ * G = twin damp darker tire rut tracks down the road
+ * B = natural moisture / gully drainage darkness
+ * A = structure ground-contact clearing dirt pads (tower, cabin, radio shed)
+ */
+function createTerrainSplatMap(): THREE.DataTexture {
+  const size = 512;
+  const data = new Uint8Array(size * size * 4);
+  const half = WORLD_SIZE * 0.5;
+
+  for (let iy = 0; iy < size; iy++) {
+    // Match UV convention in terrainShader.ts (v=1 -> -Z North, v=0 -> +Z South)
+    const v = iy / (size - 1);
+    const z = half - v * WORLD_SIZE;
+
+    for (let ix = 0; ix < size; ix++) {
+      const u = ix / (size - 1);
+      const x = -half + u * WORLD_SIZE;
+
+      const rq = queryRoad(x, z);
+      const nEdge = fbm2D(x * 0.09 + 4.1, z * 0.09 - 2.3, 2) * 1.15;
+
+      // Fade road smoothly at its northern trailhead clearing (z ~ 56..86)
+      const startFade = smoothstep(54, 82, z);
+      const roadW = ROAD_HALF_WIDTH + nEdge;
+      const roadAmt = rq.distance < roadW + 3.2
+        ? (1 - smoothstep(roadW * 0.42, roadW + 2.8, rq.distance)) * startFade
+        : 0;
+
+      // Twin wheel ruts offset ±1.65m from spline center
+      let rutAmt = 0;
+      if (roadAmt > 0.25) {
+        const rutDist = Math.abs(Math.abs(rq.signedOffset) - 1.65);
+        rutAmt = (1 - smoothstep(0.32, 1.05, rutDist)) * startFade;
+      }
+
+      // Moisture & drainage accumulation near shore hollows and valleys
+      const elev = getTerrainHeight(x, z);
+      const moNoise = fbm2D(x * 0.0085 - 3.7, z * 0.0085 + 6.4, 3) * 0.5 + 0.5;
+      const lakeNorm = getLakeNormalizedDistance(x, z);
+      const shoreMoist = 1 - smoothstep(0.95, 1.38, lakeNorm);
+      const hollowMoist = smoothstep(0.45, 0.85, moNoise) * (1 - smoothstep(35, 110, elev));
+      const moist = Math.max(shoreMoist * 0.65, hollowMoist * 0.72);
+
+      // Ground contact dirt/gravel pads under tower, cabin, and radio shed
+      const dTower = Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z);
+      const dCabin = Math.hypot(x - LANDMARKS.cabin.x, z - LANDMARKS.cabin.z);
+      const dRadio = Math.hypot(x - LANDMARKS.radioTower.x, z - LANDMARKS.radioTower.z);
+      const pad = Math.max(
+        1 - smoothstep(5.5, 15.5, dTower),
+        1 - smoothstep(6.0, 15.5, dCabin),
+        1 - smoothstep(7.5, 18.0, dRadio),
+      );
+
+      const i = (iy * size + ix) * 4;
+      data[i] = Math.round(Math.max(0, Math.min(1, roadAmt)) * 255);
+      data[i + 1] = Math.round(Math.max(0, Math.min(1, rutAmt)) * 255);
+      data[i + 2] = Math.round(Math.max(0, Math.min(1, moist)) * 255);
+      data[i + 3] = Math.round(Math.max(0, Math.min(1, pad)) * 255);
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export interface TerrainBundle {
+  mesh: THREE.Mesh;
+  dispose: () => void;
+}
+
+export function createTerrainMesh(textures: ProceduralTextureLibrary): TerrainBundle {
+  const segments = 260;
   const geometry = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segments, segments);
   geometry.rotateX(-Math.PI / 2);
 
   const pos = geometry.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(pos.count * 3);
-
-  const cSand = new THREE.Color(0xc29e74);
-  const cMeadow = new THREE.Color(0x6b7f4b);
-  const cForest = new THREE.Color(0x4a613c);
-  const cHighForest = new THREE.Color(0x42523a);
-  const cRock = new THREE.Color(0x7d7167);
-  const cWarmRock = new THREE.Color(0x917a65);
-  const cPeak = new THREE.Color(0xb2a596);
-  const cRoad = new THREE.Color(0xa67c52);
-  const cRoadEdge = new THREE.Color(0x886c4a);
-  const cLakeBed = new THREE.Color(0x3a4942);
-  const tmpColor = new THREE.Color();
-  const tmpNormal = new THREE.Vector3();
-
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
-    const y = getTerrainHeight(x, z);
-    pos.setY(i, y);
+    pos.setY(i, getTerrainHeight(x, z));
   }
-
   geometry.computeVertexNormals();
 
-  const normAttr = geometry.attributes.normal as THREE.BufferAttribute;
-
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    tmpNormal.set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i));
-    const slope = 1 - Math.max(0, tmpNormal.y);
-    const variation = fbm2D(x * 0.015, z * 0.015, 2) * 0.5 + 0.5;
-
-    if (y < WATER_LEVEL - 0.6) {
-      tmpColor.copy(cLakeBed);
-    } else if (y < WATER_LEVEL + 1.45) {
-      const t = smoothstep(WATER_LEVEL - 0.6, WATER_LEVEL + 1.45, y);
-      tmpColor.copy(cLakeBed).lerp(cSand, t);
-    } else if (y < 24) {
-      const t = smoothstep(1.45, 22, y);
-      tmpColor.copy(cSand).lerp(cMeadow, smoothstep(1.45, 6.2, y));
-      tmpColor.lerp(cForest, t * 0.55);
-    } else if (y < 95) {
-      const t = smoothstep(24, 95, y);
-      tmpColor.copy(cForest).lerp(cHighForest, t);
-    } else {
-      const t = smoothstep(95, 210, y);
-      tmpColor.copy(cHighForest).lerp(cRock, t * 0.85);
-      tmpColor.lerp(cPeak, smoothstep(175, 275, y) * 0.65);
-    }
-
-    // Rock exposure on steeper cliffs and tower promontory edge
-    const rockMix = smoothstep(0.18, 0.42, slope);
-    if (rockMix > 0.01) {
-      const rockTone = variation > 0.5 ? cWarmRock : cRock;
-      tmpColor.lerp(rockTone, rockMix * 0.88);
-    }
-
-    // Subtle organic meadow variation
-    const tint = (variation - 0.5) * 0.06;
-    tmpColor.offsetHSL(0, tint * 0.4, tint);
-
-    // Highlight rocky gravel pad under the lookout tower
-    const towerDist = Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z);
-    if (towerDist < 15.5) {
-      const padMix = 1 - smoothstep(6.5, 15.5, towerDist);
-      tmpColor.lerp(cWarmRock, padMix * 0.65);
-    }
-
-    // Highlight cabin dirt clearing
-    const cabinDist = Math.hypot(x - LANDMARKS.cabin.x, z - LANDMARKS.cabin.z);
-    if (cabinDist < 15) {
-      tmpColor.lerp(cRoadEdge, (1 - smoothstep(6.0, 15.0, cabinDist)) * 0.42);
-    }
-
-    // Warm ochre winding dirt logging road
-    const roadDist = getRoadDistance(x, z);
-    if (roadDist < ROAD_HALF_WIDTH + 3.5 && y > WATER_LEVEL + 0.5) {
-      const coreMix = 1 - smoothstep(ROAD_HALF_WIDTH * 0.55, ROAD_HALF_WIDTH + 0.6, roadDist);
-      const shoulderMix = 1 - smoothstep(ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + 3.5, roadDist);
-      tmpColor.lerp(cRoadEdge, shoulderMix * 0.58);
-      tmpColor.lerp(cRoad, coreMix * 0.92);
-    }
-
-    colors[i * 3] = tmpColor.r;
-    colors[i * 3 + 1] = tmpColor.g;
-    colors[i * 3 + 2] = tmpColor.b;
-  }
-
-  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-
-  const material = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.94,
-    metalness: 0.02,
-  });
+  const splatMap = createTerrainSplatMap();
+  const material = createTerrainPbrMaterial(splatMap, textures.rockDetail, textures.groundMicro);
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'ValleyTerrain';
   mesh.receiveShadow = true;
   mesh.castShadow = false;
-  return mesh;
+
+  // Keep WATER_LEVEL referenced for clarity
+  void WATER_LEVEL;
+
+  return {
+    mesh,
+    dispose() {
+      splatMap.dispose();
+      geometry.dispose();
+      material.dispose();
+    },
+  };
 }

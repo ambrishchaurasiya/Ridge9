@@ -1,7 +1,12 @@
 import type { PlayerTelemetry } from '../gameplay/playerController';
 
+export interface RenderStats {
+  calls: number;
+  triangles: number;
+}
+
 export interface HudController {
-  update: (telemetry: PlayerTelemetry, zoomAmount: number, dt: number) => void;
+  update: (telemetry: PlayerTelemetry, zoomAmount: number, dt: number, renderStats?: RenderStats) => void;
   toggleFps: () => boolean;
   setFpsVisible: (visible: boolean) => void;
   dispose: () => void;
@@ -28,11 +33,11 @@ export function createHud(container: HTMLElement): HudController {
   reticle.className = 'hud-reticle';
   reticle.id = 'hud-reticle';
 
-  // Toggleable FPS counter (press P)
+  // Toggleable FPS & draw-call debug badge (press P)
   const fpsEl = document.createElement('div');
   fpsEl.className = 'hud-fps';
   fpsEl.id = 'hud-fps';
-  fpsEl.textContent = '60 FPS';
+  fpsEl.textContent = '60 FPS · 0 DC · 0k Δ';
   let fpsVisible = false;
 
   // Dual-lens binocular vignette overlay (SVG cutout mask + subtle reticle)
@@ -79,7 +84,7 @@ export function createHud(container: HTMLElement): HudController {
   let lastSector = '';
 
   return {
-    update(telemetry: PlayerTelemetry, zoomAmount: number, dt: number) {
+    update(telemetry: PlayerTelemetry, zoomAmount: number, dt: number, renderStats?: RenderStats) {
       const roundedDeg = Math.round(telemetry.headingDeg) % 360;
       const degStr = `${String(roundedDeg).padStart(3, '0')}° • ${telemetry.cardinal}`;
       if (degStr !== lastHeading) {
@@ -97,13 +102,21 @@ export function createHud(container: HTMLElement): HudController {
       bino.style.opacity = zoomAmount > 0.02 ? zoomAmount.toFixed(3) : '0';
       reticle.style.opacity = Math.max(0, 1 - zoomAmount * 1.4).toFixed(3);
 
-      // Rolling FPS counter readout updated every 0.35s
+      // Rolling FPS + draw calls + triangles readout updated every 0.35s (and immediately on first visible frame)
       if (fpsVisible) {
         frameAccum += dt;
         frameCount += 1;
-        if (frameAccum >= 0.35) {
-          const fps = Math.round(frameCount / frameAccum);
-          fpsEl.textContent = `${fps} FPS`;
+        if (frameAccum >= 0.35 || fpsEl.textContent?.includes('0 DC')) {
+          const fps = Math.max(1, Math.round(frameCount / Math.max(frameAccum, 0.001)));
+          if (renderStats) {
+            const triStr =
+              renderStats.triangles >= 1000
+                ? `${Math.round(renderStats.triangles / 1000)}k`
+                : `${renderStats.triangles}`;
+            fpsEl.textContent = `${fps} FPS · ${renderStats.calls} DC · ${triStr} Δ`;
+          } else {
+            fpsEl.textContent = `${fps} FPS`;
+          }
           frameAccum = 0;
           frameCount = 0;
         }

@@ -1,272 +1,604 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { createTriplanarRockMaterial } from '../shaders/triplanarRockShader';
 import { LANDMARKS, TOWER_POS, WATER_LEVEL } from './constants';
 import { mulberry32 } from './noise';
-import { ROAD_HALF_WIDTH, getLakeNormalizedDistance, getRoadDistance, getTerrainHeight, getTerrainNormal } from './terrain';
+import type { ProceduralTextureLibrary } from './proceduralTextures';
+import {
+  ROAD_HALF_WIDTH,
+  getLakeNormalizedDistance,
+  getRoadDistance,
+  getTerrainHeight,
+  getTerrainNormal,
+} from './terrain';
 
 export interface ForestBundle {
   group: THREE.Group;
+  treeCount: number;
+  clutterCount: number;
   dispose: () => void;
 }
 
 /**
- * Generates instanced stylized conifer trees (Firewatch-inspired multi-tier silhouettes)
- * and shoreline/ridge granite boulders using deterministic placement and sightline clearing.
+ * Creates a curved, slightly V-folded alpha-cut conifer branch frond card.
+ * UV convention matches pineFrondMap (v=0 woody stem at trunk -> v=1 outer needle tip).
  */
-export function createForestAndRocks(): ForestBundle {
+function createBranchCardGeometry(
+  width: number,
+  length: number,
+  droop: number,
+  innerDarkness: number,
+): THREE.BufferGeometry {
+  // 1x2 segments = 4 tris/card (3x lighter than 2x3 while keeping graceful arch & droop!)
+  const geo = new THREE.PlaneGeometry(width, length, 1, 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const v = uv.getY(i); // 0 = base near trunk, 1 = tip
+    const z = v * length;
+    const arch = Math.sin(v * Math.PI) * length * 0.08;
+    const y = arch - v * v * droop + Math.abs(x) * 0.06;
+    pos.setXYZ(i, x, y, z);
+
+    const shade = innerDarkness + (1 - innerDarkness) * Math.pow(v, 0.68);
+    colors[i * 3] = shade * 0.96;
+    colors[i * 3 + 1] = shade;
+    colors[i * 3 + 2] = shade * 0.92;
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildConiferArchetype(
+  seed: number,
+  height: number,
+  baseRadius: number,
+  whorls: number,
+  cardsPerWhorl: number,
+  boughSpread: number,
+  droopFactor: number,
+  startHeightFrac: number,
+): { trunkGeo: THREE.BufferGeometry; foliageGeo: THREE.BufferGeometry } {
+  const rng = mulberry32(seed);
+
+  const trunkGeo = new THREE.CylinderGeometry(0.055, baseRadius, height + 1.0, 5, 2);
+  trunkGeo.translate(0, (height - 1.0) * 0.5, 0);
+
+  const cards: THREE.BufferGeometry[] = [];
+  const mat4 = new THREE.Matrix4();
+  const euler = new THREE.Euler();
+  const quat = new THREE.Quaternion();
+  const pos = new THREE.Vector3();
+  const scale = new THREE.Vector3(1, 1, 1);
+
+  for (let w = 0; w < whorls; w++) {
+    const t = w / Math.max(1, whorls - 1);
+    const wy = height * (startHeightFrac + t * (0.91 - startHeightFrac));
+    const envelope = Math.pow(1 - t, 0.72);
+    const frondLen = boughSpread * (0.34 + 0.66 * envelope) * (0.92 + rng() * 0.18);
+    const frondW = frondLen * (1.06 + (1 - t) * 0.24); // Fuller overlapping silhouettes!
+    const droop = frondLen * droopFactor * (0.4 + 0.5 * (1 - t));
+    const count = Math.max(3, Math.round(cardsPerWhorl - t * 1.1));
+    const baseAngle = w * 1.13 + rng() * 0.4;
+
+    for (let c = 0; c < count; c++) {
+      const ang = baseAngle + (c / count) * Math.PI * 2 + (rng() - 0.5) * 0.30;
+      const pitchDown = 0.16 + (1 - t) * 0.22 + (rng() - 0.5) * 0.12;
+      const roll = (rng() - 0.5) * 0.16;
+      const card = createBranchCardGeometry(frondW, frondLen, droop, 0.56 + t * 0.22);
+
+      euler.set(pitchDown, ang, roll, 'YXZ');
+      quat.setFromEuler(euler);
+      pos.set(Math.sin(ang) * 0.08, wy + (rng() - 0.5) * 0.22, Math.cos(ang) * 0.08);
+      mat4.compose(pos, quat, scale);
+      card.applyMatrix4(mat4);
+      cards.push(card);
+    }
+  }
+
+  // Crossed vertical spire leader cards at top so silhouettes end cleanly
+  for (let i = 0; i < 2; i++) {
+    const topCard = createBranchCardGeometry(boughSpread * 0.42, height * 0.17, 0.05, 0.72);
+    euler.set(-Math.PI / 2, i * (Math.PI / 2), 0, 'YXZ');
+    quat.setFromEuler(euler);
+    pos.set(0, height * 0.87, 0);
+    mat4.compose(pos, quat, scale);
+    topCard.applyMatrix4(mat4);
+    cards.push(topCard);
+  }
+
+  const foliageGeo = mergeGeometries(cards, false);
+  cards.forEach((g) => g.dispose());
+  if (!foliageGeo) {
+    throw new Error('Failed to merge conifer foliage geometries.');
+  }
+
+  return { trunkGeo, foliageGeo };
+}
+
+function buildSnagArchetype(seed: number): THREE.BufferGeometry {
+  const rng = mulberry32(seed);
+  const parts: THREE.BufferGeometry[] = [];
+  const mainH = 10.6;
+  const trunk = new THREE.CylinderGeometry(0.08, 0.34, mainH + 1.0, 6, 4);
+  trunk.translate(0, (mainH - 1.0) * 0.5, 0);
+  // Subtle wind-bent bow
+  const tPos = trunk.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < tPos.count; i++) {
+    const y = tPos.getY(i);
+    tPos.setX(i, tPos.getX(i) + Math.pow(Math.max(0, y / mainH), 1.8) * 0.65);
+  }
+  trunk.computeVertexNormals();
+  parts.push(trunk);
+
+  // Bare crooked stubs
+  const mat4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const e = new THREE.Euler();
+  const s = new THREE.Vector3(1, 1, 1);
+  for (let b = 0; b < 5; b++) {
+    const bh = 3.6 + b * 1.45 + rng() * 0.4;
+    const len = 1.6 + (1 - b / 5) * 1.3 + rng() * 0.5;
+    const limb = new THREE.CylinderGeometry(0.028, 0.085, len, 5);
+    limb.translate(0, len * 0.5, 0);
+    const yaw = b * 2.15 + rng() * 0.6;
+    e.set(0.85 + rng() * 0.35, yaw, 0, 'YXZ');
+    q.setFromEuler(e);
+    const px = Math.pow(Math.max(0, bh / mainH), 1.8) * 0.65;
+    mat4.compose(new THREE.Vector3(px, bh, 0), q, s);
+    limb.applyMatrix4(mat4);
+    parts.push(limb);
+  }
+
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((g) => g.dispose());
+  if (!merged) throw new Error('Failed to merge snag geometry.');
+  return merged;
+}
+
+function buildCrossedTuftGeometry(width: number, height: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 3; i++) {
+    const p = new THREE.PlaneGeometry(width, height, 1, 2);
+    p.translate(0, height * 0.44, 0);
+    // Slight outward droop at top edge
+    const pos = p.attributes.position as THREE.BufferAttribute;
+    const uv = p.attributes.uv as THREE.BufferAttribute;
+    for (let v = 0; v < pos.count; v++) {
+      const vt = uv.getY(v);
+      pos.setZ(v, pos.getZ(v) + vt * vt * 0.14);
+    }
+    p.rotateY((i / 3) * Math.PI);
+    p.computeVertexNormals();
+    parts.push(p);
+  }
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((g) => g.dispose());
+  if (!merged) throw new Error('Failed to merge ground clutter tuft geometry.');
+  return merged;
+}
+
+interface TreePlacement {
+  x: number;
+  y: number;
+  z: number;
+  scaleX: number;
+  scaleY: number;
+  rotY: number;
+  leanX: number;
+  leanZ: number;
+  tint: number;
+}
+
+export function createForestAndRocks(textures: ProceduralTextureLibrary): ForestBundle {
   const group = new THREE.Group();
   group.name = 'ForestAndRocks';
   const rng = mulberry32(90210);
-
-  const treeTransforms: Array<{ x: number; y: number; z: number; scale: number; rot: number; tint: number }> = [];
   const tmpNormal = new THREE.Vector3();
 
-  // Keep sightline corridors clean from tower (0,0) toward the 4 key landmarks
+  // Strict sightline clearing so NO tree blocks landmarks from the catwalk
   const isClearCorridor = (x: number, z: number): boolean => {
-    // Immediate tower promontory clearing
-    if (Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z) < 22) return true;
+    if (Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z) < 24) return true;
 
-    // North shore cabin yard + dock sightline strip
-    if (Math.hypot(x - LANDMARKS.cabin.x, z - LANDMARKS.cabin.z) < 24) return true;
-    if (z < -240 && z > -340 && Math.abs(x - LANDMARKS.cabin.x) < 18) return true;
+    // North shore cabin yard + direct lake-side sightline strip
+    if (Math.hypot(x - LANDMARKS.cabin.x, z - LANDMARKS.cabin.z) < 25) return true;
+    if (z < -230 && z > -350 && Math.abs(x - LANDMARKS.cabin.x) < 22) return true;
 
-    // East radio tower clearing + narrow foreground sightline window
-    if (Math.hypot(x - LANDMARKS.radioTower.x, z - LANDMARKS.radioTower.z) < 30) return true;
-    // Slight thinning right along the direct tower->radio line so the equipment shed & base are readable
+    // East radio tower pad + narrow tower->radio sightline corridor
+    if (Math.hypot(x - LANDMARKS.radioTower.x, z - LANDMARKS.radioTower.z) < 32) return true;
     const rx = LANDMARKS.radioTower.x;
     const rz = LANDMARKS.radioTower.z;
     const rLenSq = rx * rx + rz * rz;
     const rt = Math.max(0, Math.min(1, (x * rx + z * rz) / rLenSq));
-    if (rt > 0.2 && rt < 1.0) {
+    if (rt > 0.16 && rt < 1.0) {
       const distToLine = Math.hypot(x - rt * rx, z - rt * rz);
-      if (distToLine < 18) return true;
+      if (distToLine < 21) return true;
     }
 
-    // West cliff overhang immediate base & face clearing
-    if (Math.hypot(x - LANDMARKS.cliffOverhang.x, z - LANDMARKS.cliffOverhang.z) < 36) return true;
+    // West cliff face & overhang apron
+    if (Math.hypot(x - LANDMARKS.cliffOverhang.x, z - LANDMARKS.cliffOverhang.z) < 42) return true;
+    if (x < -190 && x > -340 && Math.abs(z - LANDMARKS.cliffOverhang.z) < 32) return true;
 
-    // Winding south dirt logging road corridor
+    // South logging road corridor & gate sightline
     if (getRoadDistance(x, z) < ROAD_HALF_WIDTH + 6.5) return true;
+    if (z > 40 && z < 165 && Math.abs(x) < 16) return true;
 
-    // Lake basin & beach buffer
-    if (getLakeNormalizedDistance(x, z) < 1.07) return true;
+    // Lake & wet shoreline band
+    if (getLakeNormalizedDistance(x, z) < 1.08) return true;
 
     return false;
   };
 
-  // Sample candidate positions across the valley & lower mountain slopes
-  const maxAttempts = 4600;
-  const targetTrees = 1250;
+  const sprucePlacements: TreePlacement[] = [];
+  const pinePlacements: TreePlacement[] = [];
+  const snagPlacements: TreePlacement[] = [];
 
-  for (let i = 0; i < maxAttempts && treeTransforms.length < targetTrees; i++) {
-    // Biased distribution: rich coverage in mid-valley and foothills (30m..580m)
+  const maxAttempts = 12000;
+  const targetTotal = 2850;
+
+  for (let i = 0; i < maxAttempts && sprucePlacements.length + pinePlacements.length + snagPlacements.length < targetTotal; i++) {
+    // Rich forest density from mid-valley out onto surrounding ridge shoulders
     const angle = rng() * Math.PI * 2;
-    const radius = 26 + Math.pow(rng(), 0.72) * 580;
+    const radius = 26 + Math.pow(rng(), 0.66) * 650;
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
 
     if (isClearCorridor(x, z)) continue;
 
     const y = getTerrainHeight(x, z);
-    if (y < WATER_LEVEL + 1.1 || y > 132) continue;
+    if (y < WATER_LEVEL + 1.45 || y > 152) continue;
 
     getTerrainNormal(x, z, tmpNormal);
-    if (tmpNormal.y < 0.79) continue; // Skip sheer rock cliffs
+    if (tmpNormal.y < 0.72) continue; // Keep sheer granite cliffs bare
 
-    const scale = 0.78 + rng() * 0.72;
-    const rot = rng() * Math.PI * 2;
-    const tint = rng();
+    const p: TreePlacement = {
+      x,
+      y: y - 0.35, // Slight root embed so zero floating trunks on slopes
+      z,
+      scaleX: 0.80 + rng() * 0.56,
+      scaleY: 0.82 + rng() * 0.68,
+      rotY: rng() * Math.PI * 2,
+      leanX: (rng() - 0.5) * 0.06,
+      leanZ: (rng() - 0.5) * 0.06,
+      tint: rng(),
+    };
 
-    // Sink base slightly (0.45m) so trunks never float on sloped hillsides
-    treeTransforms.push({ x, y: y - 0.45, z, scale, rot, tint });
+    const pick = rng();
+    if (pick < 0.062) {
+      snagPlacements.push(p);
+    } else if (y > 42 || pick < 0.54) {
+      sprucePlacements.push(p);
+    } else {
+      pinePlacements.push(p);
+    }
   }
 
-  // Add a handful of scenic pines perched around the West cliff rim
-  const cliffRimPositions = [
-    [-332, 16], [-344, 34], [-336, 54], [-324, 62], [-302, 58], [-352, 22],
+  // Scenic wind-bent pines & spruce crowning the West cliff top rim
+  const cliffRimPositions: Array<[number, number, number]> = [
+    [-334, 14, 0.85], [-348, 32, 1.0], [-338, 56, 0.92],
+    [-324, 66, 0.88], [-302, 62, 0.82], [-356, 20, 0.96],
   ];
-  for (const [cx, cz] of cliffRimPositions) {
+  for (const [cx, cz, sc] of cliffRimPositions) {
     const cy = getTerrainHeight(cx, cz);
-    treeTransforms.push({ x: cx, y: cy - 0.4, z: cz, scale: 0.75 + rng() * 0.4, rot: rng() * Math.PI * 2, tint: 0.35 + rng() * 0.3 });
+    sprucePlacements.push({
+      x: cx, y: cy - 0.3, z: cz, scaleX: sc, scaleY: sc * 0.95, rotY: rng() * Math.PI * 2,
+      leanX: 0.06, leanZ: (rng() - 0.5) * 0.05, tint: 0.3 + rng() * 0.4,
+    });
   }
 
-  const count = treeTransforms.length;
+  // Build 3 procedural conifer archetypes
+  const spruce = buildConiferArchetype(1101, 13.8, 0.34, 8, 5, 3.6, 0.38, 0.16);
+  const pine = buildConiferArchetype(2202, 11.4, 0.38, 6, 6, 4.3, 0.24, 0.22);
+  const snagGeo = buildSnagArchetype(3303);
 
-  // Trunk geometry
-  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.42, 4.6, 6);
-  trunkGeo.translate(0, 2.3, 0);
-  const trunkMat = new THREE.MeshStandardMaterial({
-    color: 0x5c4333,
+  const barkMat = new THREE.MeshStandardMaterial({
+    map: textures.bark.map,
+    roughnessMap: textures.bark.roughnessMap,
+    normalMap: textures.bark.normalMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    roughness: 1.0,
+    metalness: 0.0,
+  });
+
+  const snagMat = new THREE.MeshStandardMaterial({
+    map: textures.bark.map,
+    color: 0x9b8e80, // Sun-bleached deadwood silver-brown
     roughness: 0.95,
     metalness: 0.0,
   });
 
-  // 3 stacked tapered conifer tiers for crisp silhouette at any distance
-  const tier1Geo = new THREE.ConeGeometry(2.9, 5.8, 7);
-  tier1Geo.translate(0, 5.4, 0);
-  const tier2Geo = new THREE.ConeGeometry(2.3, 5.1, 7);
-  tier2Geo.translate(0, 8.2, 0);
-  const tier3Geo = new THREE.ConeGeometry(1.55, 4.4, 7);
-  tier3Geo.translate(0, 10.9, 0);
-
-  const foliageMat1 = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.0 });
-  const foliageMat2 = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.0 });
-  const foliageMat3 = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84, metalness: 0.0 });
-
-  const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-  const tier1Mesh = new THREE.InstancedMesh(tier1Geo, foliageMat1, count);
-  const tier2Mesh = new THREE.InstancedMesh(tier2Geo, foliageMat2, count);
-  const tier3Mesh = new THREE.InstancedMesh(tier3Geo, foliageMat3, count);
-
-  trunkMesh.name = 'PineTrunks';
-  tier1Mesh.name = 'PineTierLower';
-  tier2Mesh.name = 'PineTierMid';
-  tier3Mesh.name = 'PineTierTop';
+  const foliageMat = new THREE.MeshStandardMaterial({
+    map: textures.pineFrondMap,
+    alphaTest: 0.45,
+    side: THREE.DoubleSide,
+    vertexColors: true,
+    roughness: 0.84,
+    metalness: 0.0,
+  });
 
   const dummy = new THREE.Object3D();
-  const baseDark = new THREE.Color(0x28412c);
-  const baseMid = new THREE.Color(0x355336);
-  const baseWarm = new THREE.Color(0x4c663d);
-  const tmpColor = new THREE.Color();
+  const cDeep = new THREE.Color(0x526b48);
+  const cMid = new THREE.Color(0x6c8856);
+  const cWarm = new THREE.Color(0x889958);
+  const cAutumn = new THREE.Color(0x9b8848);
+  const tmpCol = new THREE.Color();
 
-  for (let i = 0; i < count; i++) {
-    const t = treeTransforms[i];
-    dummy.position.set(t.x, t.y, t.z);
-    dummy.rotation.set((rng() - 0.5) * 0.04, t.rot, (rng() - 0.5) * 0.04);
-    dummy.scale.set(t.scale * (0.92 + rng() * 0.16), t.scale * (0.95 + rng() * 0.25), t.scale * (0.92 + rng() * 0.16));
+  const populateConifers = (
+    name: string,
+    trunkGeo: THREE.BufferGeometry,
+    foliageGeo: THREE.BufferGeometry,
+    placements: TreePlacement[],
+  ) => {
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, barkMat, placements.length);
+    const folInst = new THREE.InstancedMesh(foliageGeo, foliageMat, placements.length);
+    trunkInst.name = `${name}Trunks`;
+    folInst.name = `${name}Foliage`;
+
+    for (let i = 0; i < placements.length; i++) {
+      const p = placements[i];
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(p.leanX, p.rotY, p.leanZ);
+      dummy.scale.set(p.scaleX, p.scaleY, p.scaleX);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(i, dummy.matrix);
+      folInst.setMatrixAt(i, dummy.matrix);
+
+      // Subtle natural forest tint diversity
+      if (p.tint < 0.45) tmpCol.copy(cDeep).lerp(cMid, p.tint / 0.45);
+      else if (p.tint < 0.92) tmpCol.copy(cMid).lerp(cWarm, (p.tint - 0.45) / 0.47);
+      else tmpCol.copy(cWarm).lerp(cAutumn, (p.tint - 0.92) / 0.08);
+      folInst.setColorAt(i, tmpCol);
+    }
+
+    trunkInst.instanceMatrix.needsUpdate = true;
+    folInst.instanceMatrix.needsUpdate = true;
+    if (folInst.instanceColor) folInst.instanceColor.needsUpdate = true;
+
+    trunkInst.receiveShadow = true;
+    folInst.receiveShadow = true;
+    // Keep shadow maps ultra-fast while grounding nearby lookouts
+    trunkInst.castShadow = false;
+    folInst.castShadow = false;
+    group.add(trunkInst, folInst);
+  };
+
+  populateConifers('RidgeSpruce', spruce.trunkGeo, spruce.foliageGeo, sprucePlacements);
+  populateConifers('ValleyPine', pine.trunkGeo, pine.foliageGeo, pinePlacements);
+
+  const snagInst = new THREE.InstancedMesh(snagGeo, snagMat, snagPlacements.length);
+  snagInst.name = 'WeatheredSnags';
+  for (let i = 0; i < snagPlacements.length; i++) {
+    const p = snagPlacements[i];
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(p.leanX * 1.6, p.rotY, p.leanZ * 1.6);
+    dummy.scale.set(p.scaleX, p.scaleY * 0.95, p.scaleX);
     dummy.updateMatrix();
-
-    trunkMesh.setMatrixAt(i, dummy.matrix);
-    tier1Mesh.setMatrixAt(i, dummy.matrix);
-    tier2Mesh.setMatrixAt(i, dummy.matrix);
-    tier3Mesh.setMatrixAt(i, dummy.matrix);
-
-    tmpColor.copy(baseDark).lerp(baseMid, t.tint * 0.85);
-    tier1Mesh.setColorAt(i, tmpColor);
-
-    tmpColor.copy(baseMid).lerp(baseWarm, t.tint * 0.65);
-    tier2Mesh.setColorAt(i, tmpColor);
-
-    tmpColor.copy(baseWarm).offsetHSL(0, 0, 0.04 * (t.tint - 0.5));
-    tier3Mesh.setColorAt(i, tmpColor);
+    snagInst.setMatrixAt(i, dummy.matrix);
   }
+  snagInst.instanceMatrix.needsUpdate = true;
+  snagInst.receiveShadow = true;
+  group.add(snagInst);
 
-  trunkMesh.instanceMatrix.needsUpdate = true;
-  tier1Mesh.instanceMatrix.needsUpdate = true;
-  tier2Mesh.instanceMatrix.needsUpdate = true;
-  tier3Mesh.instanceMatrix.needsUpdate = true;
-  if (tier1Mesh.instanceColor) tier1Mesh.instanceColor.needsUpdate = true;
-  if (tier2Mesh.instanceColor) tier2Mesh.instanceColor.needsUpdate = true;
-  if (tier3Mesh.instanceColor) tier3Mesh.instanceColor.needsUpdate = true;
-
-  // Keep shadow casting light & fast for Milestone 1
-  trunkMesh.receiveShadow = true;
-  tier1Mesh.receiveShadow = true;
-  tier2Mesh.receiveShadow = true;
-  tier3Mesh.receiveShadow = true;
-
-  group.add(trunkMesh, tier1Mesh, tier2Mesh, tier3Mesh);
-
-  // Instanced shoreline and promontory granite boulders
-  const rockGeo = new THREE.DodecahedronGeometry(1.0, 1);
-  // Subtle organic squash
-  const rPos = rockGeo.attributes.position as THREE.BufferAttribute;
+  // ---------------------------------------------------------------------------
+  // Instanced Angular Faceted Boulders using Triplanar Granite PBR Shader
+  // ---------------------------------------------------------------------------
+  const rockBaseGeo = new THREE.IcosahedronGeometry(1.0, 1);
+  const rPos = rockBaseGeo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < rPos.count; i++) {
     const vx = rPos.getX(i);
     const vy = rPos.getY(i);
     const vz = rPos.getZ(i);
-    const wobble = 0.86 + 0.22 * Math.sin(vx * 3.1 + vy * 2.4) * Math.cos(vz * 2.8);
-    rPos.setXYZ(i, vx * wobble * 1.15, vy * wobble * 0.72, vz * wobble);
+    const chisel = 0.82 + 0.24 * Math.sin(vx * 3.8 + vy * 2.1) * Math.cos(vz * 3.1 - vx * 1.4);
+    rPos.setXYZ(i, vx * chisel * 1.18, vy * chisel * 0.72, vz * chisel);
   }
+  const rockGeo = rockBaseGeo.toNonIndexed();
+  rockBaseGeo.dispose();
   rockGeo.computeVertexNormals();
 
-  const rockMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.92,
-    metalness: 0.04,
+  const rockMat = createTriplanarRockMaterial(textures.rockDetail, textures.groundMicro, {
+    scale: 0.22,
+    mossTop: true,
+    undersideDarken: false,
   });
 
-  const rockPositions: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; rx: number; ry: number; rz: number; shade: number }> = [];
+  const rockSpecs: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; rx: number; ry: number; rz: number; shade: number }> = [];
 
-  // Ring of boulders hugging the lookout promontory slope
-  for (let i = 0; i < 24; i++) {
-    const a = (i / 24) * Math.PI * 2 + rng() * 0.2;
-    const rad = 12 + rng() * 14;
+  // Ring of granite boulders around lookout promontory
+  for (let i = 0; i < 36; i++) {
+    const a = (i / 36) * Math.PI * 2 + rng() * 0.18;
+    const rad = 11.5 + rng() * 18;
     const x = Math.cos(a) * rad;
     const z = Math.sin(a) * rad;
     const y = getTerrainHeight(x, z);
-    const s = 1.0 + rng() * 1.8;
-    rockPositions.push({
-      x, y: y - s * 0.28, z,
-      sx: s * (0.9 + rng() * 0.5), sy: s * (0.7 + rng() * 0.5), sz: s * (0.9 + rng() * 0.5),
+    const s = 0.9 + rng() * 1.9;
+    rockSpecs.push({
+      x, y: y - s * 0.34, z,
+      sx: s * (0.9 + rng() * 0.6), sy: s * (0.65 + rng() * 0.45), sz: s * (0.85 + rng() * 0.55),
       rx: rng() * 0.5, ry: rng() * Math.PI * 2, rz: rng() * 0.5,
-      shade: 0.45 + rng() * 0.25,
+      shade: 0.86 + rng() * 0.26,
     });
   }
 
-  // Shoreline rocks around the lake perimeter
-  for (let i = 0; i < 75; i++) {
+  // Wet shoreline boulders hugging the lake perimeter
+  for (let i = 0; i < 115; i++) {
     const a = rng() * Math.PI * 2;
     const distScale = 0.94 + rng() * 0.14;
-    const x = Math.cos(a) * 228 * distScale;
-    const z = -168 + Math.sin(a) * 120 * distScale;
+    const x = Math.cos(a) * 230 * distScale;
+    const z = -168 + Math.sin(a) * 121 * distScale;
     if (Math.abs(x - LANDMARKS.cabin.x) < 16 && z < -250) continue;
     const y = getTerrainHeight(x, z);
-    if (y < WATER_LEVEL - 0.8 || y > WATER_LEVEL + 4.5) continue;
-    const s = 0.85 + rng() * 2.4;
-    rockPositions.push({
-      x, y: y - s * 0.35, z,
-      sx: s * (1.0 + rng() * 0.6), sy: s * (0.65 + rng() * 0.4), sz: s * (0.9 + rng() * 0.5),
+    if (y < WATER_LEVEL - 0.8 || y > WATER_LEVEL + 4.8) continue;
+    const s = 0.75 + rng() * 2.5;
+    rockSpecs.push({
+      x, y: y - s * 0.38, z,
+      sx: s * (1.0 + rng() * 0.65), sy: s * (0.6 + rng() * 0.42), sz: s * (0.9 + rng() * 0.55),
       rx: rng() * 0.4, ry: rng() * Math.PI * 2, rz: rng() * 0.4,
-      shade: 0.42 + rng() * 0.28,
+      shade: y < WATER_LEVEL + 1.0 ? 0.58 + rng() * 0.15 : 0.84 + rng() * 0.28,
     });
   }
 
-  // Talus boulders around the West cliff overhang base
-  for (let i = 0; i < 36; i++) {
-    const x = LANDMARKS.cliffOverhang.x + 14 + rng() * 54;
-    const z = LANDMARKS.cliffOverhang.z + (rng() - 0.5) * 86;
+  // Talus boulders tumbled beneath the West cliff overhang
+  for (let i = 0; i < 55; i++) {
+    const x = LANDMARKS.cliffOverhang.x + 12 + rng() * 64;
+    const z = LANDMARKS.cliffOverhang.z + (rng() - 0.5) * 92;
     const y = getTerrainHeight(x, z);
-    const s = 1.8 + rng() * 4.2;
-    rockPositions.push({
-      x, y: y - s * 0.32, z,
-      sx: s * (1.0 + rng() * 0.6), sy: s * (0.6 + rng() * 0.5), sz: s * (0.85 + rng() * 0.6),
+    const s = 1.6 + rng() * 4.4;
+    rockSpecs.push({
+      x, y: y - s * 0.38, z,
+      sx: s * (1.0 + rng() * 0.65), sy: s * (0.62 + rng() * 0.48), sz: s * (0.85 + rng() * 0.6),
       rx: rng() * 0.5, ry: rng() * Math.PI * 2, rz: rng() * 0.5,
-      shade: 0.48 + rng() * 0.25,
+      shade: 0.82 + rng() * 0.28,
     });
   }
 
-  const rockMesh = new THREE.InstancedMesh(rockGeo, rockMat, rockPositions.length);
-  rockMesh.name = 'ValleyBoulders';
+  const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockSpecs.length);
+  rockInst.name = 'ValleyBoulders';
   const rCol = new THREE.Color();
-  for (let i = 0; i < rockPositions.length; i++) {
-    const r = rockPositions[i];
+  for (let i = 0; i < rockSpecs.length; i++) {
+    const r = rockSpecs[i];
     dummy.position.set(r.x, r.y, r.z);
     dummy.rotation.set(r.rx, r.ry, r.rz);
     dummy.scale.set(r.sx, r.sy, r.sz);
     dummy.updateMatrix();
-    rockMesh.setMatrixAt(i, dummy.matrix);
-    rCol.setRGB(r.shade * 1.06, r.shade * 0.96, r.shade * 0.87);
-    rockMesh.setColorAt(i, rCol);
+    rockInst.setMatrixAt(i, dummy.matrix);
+    rCol.setRGB(r.shade, r.shade * 0.98, r.shade * 0.94);
+    rockInst.setColorAt(i, rCol);
   }
-  rockMesh.instanceMatrix.needsUpdate = true;
-  if (rockMesh.instanceColor) rockMesh.instanceColor.needsUpdate = true;
-  rockMesh.receiveShadow = true;
-  rockMesh.castShadow = true;
-  group.add(rockMesh);
+  rockInst.instanceMatrix.needsUpdate = true;
+  if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
+  rockInst.receiveShadow = true;
+  rockInst.castShadow = true;
+  group.add(rockInst);
+
+  // ---------------------------------------------------------------------------
+  // Instanced Low Ferns & Alpine Grass Tufts (shoreline, clearings, road shoulders)
+  // ---------------------------------------------------------------------------
+  const fernGeo = buildCrossedTuftGeometry(1.75, 1.05);
+  const grassGeo = buildCrossedTuftGeometry(1.45, 0.92);
+
+  const fernMat = new THREE.MeshStandardMaterial({
+    map: textures.fernTuftMap,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    roughness: 0.88,
+    metalness: 0.0,
+  });
+  const grassMat = new THREE.MeshStandardMaterial({
+    map: textures.grassTuftMap,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    roughness: 0.9,
+    metalness: 0.0,
+  });
+
+  const fernList: Array<{ x: number; y: number; z: number; s: number; ry: number; shade: number }> = [];
+  const grassList: Array<{ x: number; y: number; z: number; s: number; ry: number; shade: number }> = [];
+
+  for (let i = 0; i < 3800 && (fernList.length < 720 || grassList.length < 720); i++) {
+    let x = 0;
+    let z = 0;
+    const mode = rng();
+    if (mode < 0.42) {
+      // Cluster around lake shoreline buffer
+      const a = rng() * Math.PI * 2;
+      const d = 1.05 + rng() * 0.24;
+      x = Math.cos(a) * 232 * d;
+      z = -168 + Math.sin(a) * 122 * d;
+    } else if (mode < 0.68) {
+      // Cluster along South logging road shoulders
+      z = 64 + rng() * 440;
+      const d = ROAD_HALF_WIDTH + 0.5 + rng() * 6.5;
+      const sign = rng() > 0.5 ? 1 : -1;
+      // Approximate road center bias
+      x = Math.sin(z * 0.015) * 40 + sign * d + (rng() - 0.5) * 85;
+      const rd = getRoadDistance(x, z);
+      if (rd < ROAD_HALF_WIDTH - 0.4 || rd > ROAD_HALF_WIDTH + 10.5) continue;
+    } else {
+      // Tower promontory edge & valley meadow clearing borders
+      const a = rng() * Math.PI * 2;
+      const rad = 11 + Math.pow(rng(), 0.65) * 220;
+      x = Math.cos(a) * rad;
+      z = Math.sin(a) * rad;
+    }
+
+    if (getLakeNormalizedDistance(x, z) < 1.03) continue;
+    if (getRoadDistance(x, z) < ROAD_HALF_WIDTH - 0.6) continue;
+    if (Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z) < 6.5) continue;
+
+    const y = getTerrainHeight(x, z);
+    if (y < WATER_LEVEL + 0.9 || y > 78) continue;
+
+    const item = {
+      x,
+      y: y - 0.08,
+      z,
+      s: 0.72 + rng() * 0.85,
+      ry: rng() * Math.PI * 2,
+      shade: 0.75 + rng() * 0.35,
+    };
+
+    if (rng() < 0.48 && fernList.length < 720) fernList.push(item);
+    else if (grassList.length < 720) grassList.push(item);
+  }
+
+  const fernInst = new THREE.InstancedMesh(fernGeo, fernMat, fernList.length);
+  fernInst.name = 'AlpineFerns';
+  for (let i = 0; i < fernList.length; i++) {
+    const f = fernList[i];
+    dummy.position.set(f.x, f.y, f.z);
+    dummy.rotation.set(0, f.ry, 0);
+    dummy.scale.setScalar(f.s);
+    dummy.updateMatrix();
+    fernInst.setMatrixAt(i, dummy.matrix);
+    tmpCol.setRGB(f.shade * 0.95, f.shade, f.shade * 0.86);
+    fernInst.setColorAt(i, tmpCol);
+  }
+  fernInst.instanceMatrix.needsUpdate = true;
+  if (fernInst.instanceColor) fernInst.instanceColor.needsUpdate = true;
+  fernInst.receiveShadow = true;
+  group.add(fernInst);
+
+  const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassList.length);
+  grassInst.name = 'AlpineGrassTufts';
+  for (let i = 0; i < grassList.length; i++) {
+    const g = grassList[i];
+    dummy.position.set(g.x, g.y, g.z);
+    dummy.rotation.set(0, g.ry, 0);
+    dummy.scale.setScalar(g.s);
+    dummy.updateMatrix();
+    grassInst.setMatrixAt(i, dummy.matrix);
+    tmpCol.setRGB(g.shade, g.shade * 0.98, g.shade * 0.82);
+    grassInst.setColorAt(i, tmpCol);
+  }
+  grassInst.instanceMatrix.needsUpdate = true;
+  if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+  grassInst.receiveShadow = true;
+  group.add(grassInst);
 
   return {
     group,
+    treeCount: sprucePlacements.length + pinePlacements.length + snagPlacements.length,
+    clutterCount: fernList.length + grassList.length,
     dispose() {
-      trunkGeo.dispose();
-      trunkMat.dispose();
-      tier1Geo.dispose();
-      tier2Geo.dispose();
-      tier3Geo.dispose();
-      foliageMat1.dispose();
-      foliageMat2.dispose();
-      foliageMat3.dispose();
+      spruce.trunkGeo.dispose();
+      spruce.foliageGeo.dispose();
+      pine.trunkGeo.dispose();
+      pine.foliageGeo.dispose();
+      snagGeo.dispose();
       rockGeo.dispose();
+      fernGeo.dispose();
+      grassGeo.dispose();
+      barkMat.dispose();
+      snagMat.dispose();
+      foliageMat.dispose();
       rockMat.dispose();
+      fernMat.dispose();
+      grassMat.dispose();
     },
   };
 }
