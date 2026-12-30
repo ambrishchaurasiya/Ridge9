@@ -4,15 +4,31 @@ import { LANDMARKS, WATER_LEVEL } from './constants';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 import { getRoadPoints, getTerrainHeight } from './terrain';
 
+export type BeaconMode = 'normal' | 'fault' | 'sos';
+
 export interface LandmarksBundle {
   group: THREE.Group;
   update: (elapsedTime: number, beaconScale?: number) => void;
+  setCabinVisible: (visible: boolean) => void;
+  setCabinWindowRed: (red: boolean) => void;
+  setBeaconMode: (mode: BeaconMode) => void;
   dispose: () => void;
 }
 
-function createNorthShoreCabin(textures: ProceduralTextureLibrary): THREE.Group {
+interface CabinResult {
+  group: THREE.Group;
+  structureGroup: THREE.Group;
+  windowGlowMat: THREE.MeshStandardMaterial;
+}
+
+function createNorthShoreCabin(textures: ProceduralTextureLibrary): CabinResult {
   const cabin = new THREE.Group();
   cabin.name = 'LandmarkNorthShoreCabin';
+
+  // Separate group for cabin walls/roof/chimney/porch so missing_cabin leaves dock & foundation eerily intact
+  const structureGroup = new THREE.Group();
+  structureGroup.name = 'NorthCabinStructure';
+  cabin.add(structureGroup);
 
   const baseX = LANDMARKS.cabin.x;
   const baseZ = LANDMARKS.cabin.z;
@@ -59,7 +75,7 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): THREE.Group 
   });
   const pilingMat = new THREE.MeshStandardMaterial({
     map: textures.pilingWetMap,
-    roughness: 0.62, // Lower roughness reflects waterline dampness subtly
+    roughness: 0.62,
     metalness: 0.02,
   });
   const windowGlowMat = new THREE.MeshStandardMaterial({
@@ -69,7 +85,7 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): THREE.Group 
     roughness: 0.25,
   });
 
-  // Ground-contact weathered stone foundation buried into shoreline pad
+  // Ground-contact weathered stone foundation buried into shoreline pad (remains when cabin vanishes!)
   const foundation = new THREE.Mesh(new THREE.BoxGeometry(10.8, 2.2, 8.2), stoneMat);
   foundation.position.set(0, -0.5, 0);
   foundation.receiveShadow = true;
@@ -81,13 +97,13 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): THREE.Group 
   body.position.set(0, 2.65, -0.4);
   body.castShadow = true;
   body.receiveShadow = true;
-  cabin.add(body);
+  structureGroup.add(body);
 
   for (const sx of [-5.0, 5.0]) {
     for (const sz of [-4.0, 3.2]) {
       const corner = new THREE.Mesh(new THREE.BoxGeometry(0.45, 4.2, 0.45), trimMat);
       corner.position.set(sx, 2.65, sz);
-      cabin.add(corner);
+      structureGroup.add(corner);
     }
   }
 
@@ -99,17 +115,17 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): THREE.Group 
   leftSlope.position.set(0, 5.95, -2.6);
   leftSlope.rotation.x = -pitch;
   leftSlope.castShadow = true;
-  cabin.add(leftSlope);
+  structureGroup.add(leftSlope);
 
   const rightSlope = new THREE.Mesh(new THREE.BoxGeometry(roofWidth, 0.34, slopeLen), roofMat);
   rightSlope.position.set(0, 5.95, 1.8);
   rightSlope.rotation.x = pitch;
   rightSlope.castShadow = true;
-  cabin.add(rightSlope);
+  structureGroup.add(rightSlope);
 
   const ridgeBeam = new THREE.Mesh(new THREE.BoxGeometry(roofWidth + 0.2, 0.36, 0.46), trimMat);
   ridgeBeam.position.set(0, 7.28, -0.4);
-  cabin.add(ridgeBeam);
+  structureGroup.add(ridgeBeam);
 
   const gableShape = new THREE.Shape();
   gableShape.moveTo(-3.6, 0);
@@ -120,28 +136,28 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): THREE.Group 
   gableGeo.rotateY(Math.PI / 2);
   const gableMesh = new THREE.Mesh(gableGeo, woodWallMat);
   gableMesh.position.set(-4.975, 4.7, -0.4);
-  cabin.add(gableMesh);
+  structureGroup.add(gableMesh);
 
   // Front porch facing South (+Z)
   const porchDeck = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.4, 2.8), dockMat);
   porchDeck.position.set(0, 0.65, 4.4);
-  cabin.add(porchDeck);
+  structureGroup.add(porchDeck);
 
   for (const px of [-4.9, -1.7, 1.7, 4.9]) {
     const post = new THREE.Mesh(new THREE.BoxGeometry(0.26, 3.6, 0.26), trimMat);
     post.position.set(px, 2.6, 5.55);
-    cabin.add(post);
+    structureGroup.add(post);
   }
   for (const rx of [-3.3, 3.3]) {
     const rail = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.16, 0.18), trimMat);
     rail.position.set(rx, 1.65, 5.55);
-    cabin.add(rail);
+    structureGroup.add(rail);
   }
 
   const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(11.2, 0.24, 3.2), roofMat);
   porchRoof.position.set(0, 4.35, 4.45);
   porchRoof.rotation.x = 0.2;
-  cabin.add(porchRoof);
+  structureGroup.add(porchRoof);
 
   // Warmly lit door & windows
   const door = new THREE.Mesh(
@@ -149,42 +165,42 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): THREE.Group 
     new THREE.MeshStandardMaterial({ color: 0x3b281c, roughness: 0.9 }),
   );
   door.position.set(0, 2.05, 3.22);
-  cabin.add(door);
+  structureGroup.add(door);
 
   for (const wx of [-3.0, 3.0]) {
     const frame = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.55, 0.18), trimMat);
     frame.position.set(wx, 2.75, 3.22);
-    cabin.add(frame);
+    structureGroup.add(frame);
 
     const glass = new THREE.Mesh(new THREE.BoxGeometry(1.82, 1.24, 0.2), windowGlowMat);
     glass.position.set(wx, 2.75, 3.24);
-    cabin.add(glass);
+    structureGroup.add(glass);
 
     const mullionV = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.28, 0.23), trimMat);
     mullionV.position.set(wx, 2.75, 3.24);
-    cabin.add(mullionV);
+    structureGroup.add(mullionV);
   }
 
   for (const sx of [-5.03, 5.03]) {
     const glass = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.18, 1.5), windowGlowMat);
     glass.position.set(sx, 2.75, -0.4);
-    cabin.add(glass);
+    structureGroup.add(glass);
   }
 
   // Stone chimney
   const chimney = new THREE.Mesh(new THREE.BoxGeometry(1.3, 6.2, 1.3), stoneMat);
   chimney.position.set(3.4, 5.6, -1.6);
-  cabin.add(chimney);
+  structureGroup.add(chimney);
   const cap = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.28, 1.65), trimMat);
   cap.position.set(3.4, 8.82, -1.6);
-  cabin.add(cap);
+  structureGroup.add(cap);
 
   // Small stacked firewood pile tucked cleanly beside porch
   const firewood = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.9, 0.75), woodWallMat);
   firewood.position.set(-4.1, 0.45, 3.8);
-  cabin.add(firewood);
+  structureGroup.add(firewood);
 
-  // Wooden lakeside dock extending South (+Z) into the lake with darkened damp pilings
+  // Wooden lakeside dock extending South (+Z) into the lake (remains when cabin vanishes!)
   const dockStartLocalZ = 14.0;
   const dockLength = 42.0;
   const dockEndLocalZ = dockStartLocalZ + dockLength;
@@ -220,7 +236,7 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): THREE.Group 
     cabin.add(piling);
   }
 
-  return cabin;
+  return { group: cabin, structureGroup, windowGlowMat };
 }
 
 interface RadioTowerResult {
@@ -608,33 +624,84 @@ export function createLandmarks(textures: ProceduralTextureLibrary): LandmarksBu
   const road = createSouthLoggingRoadDetails(textures);
   const cliff = createWestCliffOverhang(textures);
 
-  group.add(cabin, radio.group, road, cliff);
+  group.add(cabin.group, radio.group, road, cliff);
+
+  let beaconMode: BeaconMode = 'normal';
+  let cabinWindowRed = false;
+
+  // Morse SOS pattern (... --- ...) in seconds: dot=0.18, dash=0.54, gap=0.18, letter=0.42
+  const SOS_TIMELINE: Array<[number, number]> = [
+    [0.0, 0.18], [0.36, 0.54], [0.72, 0.90], // S
+    [1.32, 1.86], [2.04, 2.58], [2.76, 3.30], // O
+    [3.72, 3.90], [4.08, 4.26], [4.44, 4.62], // S
+  ];
+  const SOS_PERIOD = 5.5;
 
   return {
     group,
+    setCabinVisible(visible: boolean) {
+      cabin.structureGroup.visible = visible;
+    },
+    setCabinWindowRed(red: boolean) {
+      cabinWindowRed = red;
+      if (red) {
+        cabin.windowGlowMat.color.setHex(0xff291c);
+        cabin.windowGlowMat.emissive.setHex(0xe8100a);
+        cabin.windowGlowMat.emissiveIntensity = 1.9;
+      } else {
+        cabin.windowGlowMat.color.setHex(0xffd185);
+        cabin.windowGlowMat.emissive.setHex(0xffa63d);
+        cabin.windowGlowMat.emissiveIntensity = 0.95;
+      }
+    },
+    setBeaconMode(mode: BeaconMode) {
+      beaconMode = mode;
+    },
     update(elapsedTime: number, beaconScale = 1.0) {
-      const cycle = elapsedTime % 1.6;
-      const pulse =
-        cycle < 0.28
-          ? Math.sin((cycle / 0.28) * Math.PI)
-          : cycle > 0.36 && cycle < 0.56
-            ? 0.65 * Math.sin(((cycle - 0.36) / 0.2) * Math.PI)
-            : 0.08;
+      let pulse = 0.08;
+      if (beaconMode === 'sos') {
+        const t = elapsedTime % SOS_PERIOD;
+        let on = false;
+        for (const [start, end] of SOS_TIMELINE) {
+          if (t >= start && t <= end) {
+            on = true;
+            break;
+          }
+        }
+        pulse = on ? 1.15 : 0.03;
+      } else if (beaconMode === 'fault') {
+        // Stuttering erratic orange-red beacon fault
+        const stutter = Math.sin(elapsedTime * 23.0) * Math.sin(elapsedTime * 7.7);
+        pulse = stutter > -0.25 ? 1.25 : 0.05;
+      } else {
+        const cycle = elapsedTime % 1.6;
+        pulse =
+          cycle < 0.28
+            ? Math.sin((cycle / 0.28) * Math.PI)
+            : cycle > 0.36 && cycle < 0.56
+              ? 0.65 * Math.sin(((cycle - 0.36) / 0.2) * Math.PI)
+              : 0.08;
+      }
 
+      const effectiveScale = beaconMode === 'normal' ? beaconScale : Math.max(1.4, beaconScale);
       for (const mat of radio.beaconMats) {
         mat.color.setRGB(
-          (0.32 + pulse * 0.68) * Math.max(1.0, beaconScale * 0.85),
-          0.04 + pulse * 0.14,
+          (0.32 + pulse * 0.68) * Math.max(1.0, effectiveScale * 0.85),
+          beaconMode === 'fault' ? 0.14 + pulse * 0.32 : 0.04 + pulse * 0.14,
           0.03 + pulse * 0.09,
         );
       }
       for (const halo of radio.beaconHalos) {
         const hMat = halo.material as THREE.MeshBasicMaterial;
-        hMat.opacity = Math.min(0.95, (0.08 + pulse * 0.62) * beaconScale);
-        const s = (0.8 + pulse * 0.68) * (0.9 + beaconScale * 0.18);
+        hMat.opacity = Math.min(0.95, (0.08 + pulse * 0.65) * effectiveScale);
+        const s = (0.8 + pulse * 0.72) * (0.9 + effectiveScale * 0.18);
         halo.scale.setScalar(halo === radio.beaconHalos[0] ? s : s * 0.65);
       }
-      radio.beaconLight.intensity = (4 + pulse * 26) * beaconScale;
+      radio.beaconLight.intensity = (4 + pulse * 28) * effectiveScale;
+
+      if (cabinWindowRed) {
+        cabin.windowGlowMat.emissiveIntensity = 1.6 + Math.sin(elapsedTime * 2.4) * 0.35;
+      }
     },
     dispose() {
       group.traverse((obj) => {

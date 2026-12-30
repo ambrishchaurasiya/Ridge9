@@ -13,6 +13,8 @@ export interface SkyUniforms {
   uMieStrength: THREE.IUniform<number>;
   uSunIntensity: THREE.IUniform<number>;
   uMoonIntensity: THREE.IUniform<number>;
+  uMoonScale: THREE.IUniform<number>;
+  uBloodMoon: THREE.IUniform<number>;
   uStarIntensity: THREE.IUniform<number>;
   uCloudiness: THREE.IUniform<number>;
   uCloudLitColor: THREE.IUniform<THREE.Color>;
@@ -23,7 +25,7 @@ export interface SkyUniforms {
 /**
  * Physically inspired Rayleigh + Mie scattering sky dome with:
  * - Crisp sun disc & Mie forward-scattering horizon glow
- * - Pale textured moon disc & soft earthshine halo
+ * - Pale textured moon disc & soft earthshine halo (supports blood-moon scale/tint anomaly)
  * - Multi-layer twinkling starfield (masked behind clouds & horizon)
  * - Dual-layer drifting clouds (high wispy cirrus + thicker low ridge deck)
  */
@@ -40,6 +42,8 @@ export function createSkyMaterial(initialSunDir: THREE.Vector3): THREE.ShaderMat
     uMieStrength: { value: 0.72 },
     uSunIntensity: { value: 1.0 },
     uMoonIntensity: { value: 0.0 },
+    uMoonScale: { value: 1.0 },
+    uBloodMoon: { value: 0.0 },
     uStarIntensity: { value: 0.0 },
     uCloudiness: { value: 0.42 },
     uCloudLitColor: { value: new THREE.Color(0xffd7a8) },
@@ -74,6 +78,8 @@ export function createSkyMaterial(initialSunDir: THREE.Vector3): THREE.ShaderMat
       uniform float uMieStrength;
       uniform float uSunIntensity;
       uniform float uMoonIntensity;
+      uniform float uMoonScale;
+      uniform float uBloodMoon;
       uniform float uStarIntensity;
       uniform float uCloudiness;
       uniform vec3 uCloudLitColor;
@@ -158,21 +164,28 @@ export function createSkyMaterial(initialSunDir: THREE.Vector3): THREE.ShaderMat
           sky += mix(uMieColor, vec3(1.0, 0.96, 0.86), 0.72) * (disc * 3.8 + halo) * uSunIntensity;
         }
 
-        // Pale moon disc with subtle lunar maria + cool earthshine glow
-        if (uMoonIntensity > 0.01 && moonDir.y > -0.08) {
+        // Pale moon disc with subtle lunar maria + cool earthshine glow (supports Blood Moon anomaly!)
+        float effectiveMoonVis = max(uMoonIntensity, uBloodMoon * 0.95);
+        if (effectiveMoonVis > 0.01 && moonDir.y > -0.12) {
           float mDot = dot(dir, moonDir);
-          float moonDisc = smoothstep(0.99895, 0.99945, mDot);
+          float baseAngle = 0.042 * max(0.8, uMoonScale);
+          float edgeOuter = cos(baseAngle);
+          float edgeInner = cos(baseAngle * 0.82);
+          float moonDisc = smoothstep(edgeOuter, edgeInner, mDot);
           if (moonDisc > 0.001) {
             vec3 mUp = abs(moonDir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
             vec3 mRight = normalize(cross(mUp, moonDir));
             vec3 mTangentUp = cross(moonDir, mRight);
-            vec2 mUv = vec2(dot(dir - moonDir, mRight), dot(dir - moonDir, mTangentUp)) * 28.0;
-            float maria = 0.80 + 0.22 * fbm4(mUv * 2.2 + 1.5);
-            vec3 moonColor = vec3(0.86, 0.91, 1.0) * maria * 2.1;
-            sky = mix(sky, moonColor, moonDisc * uMoonIntensity);
+            vec2 mUv = vec2(dot(dir - moonDir, mRight), dot(dir - moonDir, mTangentUp)) * (26.0 / max(1.0, uMoonScale));
+            float maria = 0.76 + 0.28 * fbm4(mUv * 2.2 + 1.5);
+            vec3 normalMoon = vec3(0.86, 0.91, 1.0) * 2.1;
+            vec3 bloodMoonCol = vec3(1.65, 0.34, 0.16);
+            vec3 moonColor = mix(normalMoon, bloodMoonCol, uBloodMoon) * maria;
+            sky = mix(sky, moonColor, moonDisc * effectiveMoonVis);
           }
-          float earthshine = (pow(max(mDot, 0.0), 10.0) * 0.14 + pow(max(mDot, 0.0), 64.0) * 0.26) * uMoonIntensity;
-          sky += vec3(0.55, 0.70, 0.92) * earthshine;
+          vec3 haloCol = mix(vec3(0.55, 0.70, 0.92), vec3(0.95, 0.22, 0.10), uBloodMoon);
+          float earthshine = (pow(max(mDot, 0.0), 8.0) * 0.16 + pow(max(mDot, 0.0), 42.0) * 0.30) * effectiveMoonVis;
+          sky += haloCol * earthshine;
         }
 
         // Twinkling starfield visible at twilight/night

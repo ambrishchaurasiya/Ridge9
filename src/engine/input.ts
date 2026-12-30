@@ -10,6 +10,12 @@ export interface InputState {
 
 export interface InputCallbacks {
   onToggleSearchlight?: () => void;
+  onToggleThermal?: () => void;
+  onToggleRadio?: () => void;
+  onToggleMap?: () => void;
+  onInteract?: () => void;
+  onEscape?: () => void;
+  onDebugSpawnEvent?: () => void;
   onToggleFps?: () => void;
   onSelectMood?: (id: 1 | 2 | 3 | 4 | 5) => void;
   onPointerLockChange?: (locked: boolean) => void;
@@ -30,14 +36,28 @@ export class InputManager {
 
   private readonly canvas: HTMLCanvasElement;
   private readonly callbacks: InputCallbacks;
+  private readonly heldKeys = new Set<string>();
+  private readonly lastToggleAt = new Map<string, number>();
   private lastMouseX = 0;
   private lastMouseY = 0;
 
-  private readonly handleKeyDown = (e: KeyboardEvent) => {
-    if (e.repeat) return;
-    const key = e.key.toLowerCase();
+  private canFireToggle(code: string): boolean {
+    const now = performance.now();
+    const prev = this.lastToggleAt.get(code) ?? 0;
+    if (now - prev < 220) return false;
+    this.lastToggleAt.set(code, now);
+    return true;
+  }
 
-    if (e.code === 'KeyW' || e.code === 'ArrowUp' || key === 'w') {
+  private readonly handleKeyDown = (e: KeyboardEvent) => {
+    const key = e.key.toLowerCase();
+    const code = e.code || key;
+    if (e.repeat || this.heldKeys.has(code)) return;
+    this.heldKeys.add(code);
+
+    if (e.code === 'Escape' || key === 'escape') {
+      if (this.canFireToggle('Escape')) this.callbacks.onEscape?.();
+    } else if (e.code === 'KeyW' || e.code === 'ArrowUp' || key === 'w') {
       this.state.forward = true;
     } else if (e.code === 'KeyS' || e.code === 'ArrowDown' || key === 's') {
       this.state.backward = true;
@@ -46,9 +66,19 @@ export class InputManager {
     } else if (e.code === 'KeyD' || e.code === 'ArrowRight' || key === 'd') {
       this.state.right = true;
     } else if (e.code === 'KeyF' || key === 'f') {
-      this.callbacks.onToggleSearchlight?.();
+      if (this.canFireToggle('KeyF')) this.callbacks.onToggleSearchlight?.();
+    } else if (e.code === 'KeyT' || key === 't') {
+      if (this.canFireToggle('KeyT')) this.callbacks.onToggleThermal?.();
+    } else if (e.code === 'KeyR' || key === 'r') {
+      if (this.canFireToggle('KeyR')) this.callbacks.onToggleRadio?.();
+    } else if (e.code === 'KeyM' || key === 'm') {
+      if (this.canFireToggle('KeyM')) this.callbacks.onToggleMap?.();
+    } else if (e.code === 'KeyE' || key === 'e') {
+      if (this.canFireToggle('KeyE')) this.callbacks.onInteract?.();
+    } else if (e.code === 'KeyG' || key === 'g') {
+      if (this.canFireToggle('KeyG')) this.callbacks.onDebugSpawnEvent?.();
     } else if (e.code === 'KeyP' || key === 'p') {
-      this.callbacks.onToggleFps?.();
+      if (this.canFireToggle('KeyP')) this.callbacks.onToggleFps?.();
     } else if (e.code === 'Digit1' || key === '1') {
       this.callbacks.onSelectMood?.(1);
     } else if (e.code === 'Digit2' || key === '2') {
@@ -64,6 +94,7 @@ export class InputManager {
 
   private readonly handleKeyUp = (e: KeyboardEvent) => {
     const key = e.key.toLowerCase();
+    this.heldKeys.delete(e.code || key);
 
     if (e.code === 'KeyW' || e.code === 'ArrowUp' || key === 'w') {
       this.state.forward = false;
@@ -127,6 +158,7 @@ export class InputManager {
   };
 
   private readonly handleWindowBlur = () => {
+    this.heldKeys.clear();
     this.state.forward = false;
     this.state.backward = false;
     this.state.left = false;

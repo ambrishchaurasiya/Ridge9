@@ -26,12 +26,16 @@ export const TOWER_COLLISION = {
   ] as ColliderBox[],
 } as const;
 
+export type CabinInteractableId = 'radio' | 'map' | 'breaker' | 'charger';
+
 export interface TowerBundle {
   group: THREE.Group;
   deckY: number;
   searchlightMountLocal: THREE.Vector3;
   update: (elapsedTime: number) => void;
   applyMood: (windowWarmth: number, lampIntensity: number, zoomAmount: number) => void;
+  setPowerState: (online: boolean, surgeGreen?: boolean) => void;
+  getInteractableTarget: (worldPos: THREE.Vector3, worldDir: THREE.Vector3) => { id: CabinInteractableId; label: string } | null;
   dispose: () => void;
 }
 
@@ -789,6 +793,21 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   lampShade.position.set(-0.92, 1.09, -0.16);
   deskGroup.add(lampShade);
 
+  // Thermal Scope Desk Charger Dock sitting between map and VHF radio
+  const chargerGroup = new THREE.Group();
+  chargerGroup.position.set(0.38, 0.815, -0.05);
+  const chargerBase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.045, 0.14), rubberMat);
+  chargerBase.position.set(0, 0.022, 0);
+  chargerGroup.add(chargerBase);
+  const chargerLedMat = new THREE.MeshBasicMaterial({ color: 0xffb84d });
+  const chargerLed = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8), chargerLedMat);
+  chargerLed.position.set(0, 0.032, 0.072);
+  chargerGroup.add(chargerLed);
+  const chargerCradle = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.055, 0.065), steelMat);
+  chargerCradle.position.set(0, 0.06, -0.01);
+  chargerGroup.add(chargerCradle);
+  deskGroup.add(chargerGroup);
+
   group.add(deskGroup);
 
   // SW corner wooden supply crate
@@ -801,6 +820,120 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   crateLid.position.set(-1.93, 0.66, 1.93);
   group.add(crateLid);
 
+  // Wall-mounted Breaker Panel inside cabin on SW corner post facing center (easy to spot & reset!)
+  const breakerGroup = new THREE.Group();
+  breakerGroup.position.set(-2.22, 1.32, 2.22);
+  breakerGroup.rotation.y = Math.PI * 0.75;
+
+  const breakerBox = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.52, 0.14), steelMat);
+  breakerBox.castShadow = true;
+  breakerGroup.add(breakerBox);
+
+  const breakerTrim = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.42, 0.03), rubberMat);
+  breakerTrim.position.set(0, 0, 0.072);
+  breakerGroup.add(breakerTrim);
+
+  // Flip lever (rotates UP when online, DOWN when tripped!)
+  const breakerLeverPivot = new THREE.Group();
+  breakerLeverPivot.position.set(0, -0.02, 0.09);
+  const leverArm = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.035), new THREE.MeshStandardMaterial({ color: 0xd9a441, roughness: 0.42, metalness: 0.5 }));
+  leverArm.position.set(0, 0.06, 0.02);
+  breakerLeverPivot.add(leverArm);
+  breakerGroup.add(breakerLeverPivot);
+
+  const breakerLedMat = new THREE.MeshBasicMaterial({ color: 0x4ef080 });
+  const breakerLed = new THREE.Mesh(new THREE.SphereGeometry(0.022, 10, 8), breakerLedMat);
+  breakerLed.position.set(0, 0.14, 0.092);
+  breakerGroup.add(breakerLed);
+
+  const breakerHaloMat = new THREE.MeshBasicMaterial({
+    color: 0xff2b1c,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const breakerHalo = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), breakerHaloMat);
+  breakerHalo.position.set(0, 0.14, 0.095);
+  breakerGroup.add(breakerHalo);
+
+  group.add(breakerGroup);
+
+  // 4 Pinned Reference Baseline Snapshot Cards along East knee wall showing normal N/E/S/W silhouettes
+  const snapshotTexList: THREE.CanvasTexture[] = [];
+  const createSnapshotCard = (label: string, drawScene: (ctx: CanvasRenderingContext2D) => void, zPos: number, rotZ: number) => {
+    const c = document.createElement('canvas');
+    c.width = 160;
+    c.height = 132;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#eee7d8';
+      ctx.fillRect(0, 0, 160, 132);
+      ctx.fillStyle = '#253244';
+      ctx.fillRect(10, 10, 140, 88);
+      drawScene(ctx);
+      ctx.fillStyle = '#2c241d';
+      ctx.font = 'bold 13px monospace';
+      ctx.fillText(label, 14, 118);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    snapshotTexList.push(tex);
+    const card = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.32, 0.265),
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92 }),
+    );
+    card.position.set(2.365, 0.56, zPos);
+    card.rotation.y = -Math.PI / 2;
+    card.rotation.x = 0;
+    card.rotation.z = rotZ;
+    group.add(card);
+  };
+
+  createSnapshotCard('N • CABIN A3', (ctx) => {
+    ctx.fillStyle = '#47657a'; ctx.fillRect(10, 62, 140, 36);
+    ctx.fillStyle = '#33483b'; ctx.beginPath(); ctx.moveTo(10, 62); ctx.lineTo(58, 36); ctx.lineTo(102, 48); ctx.lineTo(150, 32); ctx.lineTo(150, 62); ctx.fill();
+    ctx.fillStyle = '#a87d56'; ctx.fillRect(72, 56, 18, 10);
+    ctx.fillStyle = '#ffcf7a'; ctx.fillRect(75, 60, 4, 3); ctx.fillRect(83, 60, 4, 3);
+    ctx.fillStyle = '#75563b'; ctx.fillRect(80, 66, 3, 14);
+  }, -0.95, 0.04);
+
+  createSnapshotCard('E • TOWER B4', (ctx) => {
+    ctx.fillStyle = '#3d5144'; ctx.beginPath(); ctx.moveTo(10, 98); ctx.lineTo(80, 46); ctx.lineTo(150, 98); ctx.fill();
+    ctx.strokeStyle = '#d44c3d'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(76, 62); ctx.lineTo(80, 18); ctx.lineTo(84, 62); ctx.stroke();
+    ctx.fillStyle = '#ff3d2e'; ctx.beginPath(); ctx.arc(80, 18, 3.5, 0, Math.PI * 2); ctx.fill();
+  }, -0.32, -0.05);
+
+  createSnapshotCard('S • ROAD C2', (ctx) => {
+    ctx.fillStyle = '#3b4e38'; ctx.fillRect(10, 52, 140, 46);
+    ctx.strokeStyle = '#be8f61'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(75, 98); ctx.quadraticCurveTo(96, 76, 58, 60); ctx.stroke();
+    ctx.strokeStyle = '#e6e2d8'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(64, 84); ctx.lineTo(88, 84); ctx.stroke();
+  }, 0.32, 0.03);
+
+  createSnapshotCard('W • CLIFF C1', (ctx) => {
+    ctx.fillStyle = '#334237'; ctx.fillRect(10, 64, 140, 34);
+    ctx.fillStyle = '#8e7f70'; ctx.fillRect(36, 40, 74, 24);
+    ctx.fillStyle = '#6f6256'; ctx.fillRect(48, 30, 82, 16);
+    ctx.fillStyle = '#524942'; ctx.fillRect(30, 62, 62, 18);
+  }, 0.95, -0.03);
+
+  // Track power/surge visual state
+  let powerOnline = true;
+  let surgeActive = false;
+
+  // Interactable anchor coordinates in local tower space
+  const interactTargets: Array<{ id: CabinInteractableId; label: string; local: THREE.Vector3; maxDist: number }> = [
+    { id: 'radio', label: 'Use VHF Radio [R]', local: new THREE.Vector3(0.76, 0.92, -2.06), maxDist: 3.1 },
+    { id: 'map', label: 'Inspect Sector Map [M]', local: new THREE.Vector3(-0.08, 0.84, -1.92), maxDist: 3.1 },
+    { id: 'charger', label: 'Charge Thermal Scope [E]', local: new THREE.Vector3(0.38, 0.86, -2.00), maxDist: 3.0 },
+    { id: 'breaker', label: 'Reset Breaker Panel [E]', local: new THREE.Vector3(-2.12, 1.32, 2.12), maxDist: 3.4 },
+  ];
+  const tmpTargetWorld = new THREE.Vector3();
+  const tmpToTarget = new THREE.Vector3();
+
   void TOWER_GROUND_Y;
 
   return {
@@ -809,24 +942,76 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     searchlightMountLocal,
     update(elapsedTime: number) {
       anemometer.rotation.y = elapsedTime * 2.1;
+      if (!powerOnline) {
+        const blink = Math.sin(elapsedTime * 5.0) * 0.5 + 0.5;
+        breakerHaloMat.opacity = 0.25 + blink * 0.45;
+        breakerLedMat.color.setRGB(1.0, 0.1 + blink * 0.15, 0.08);
+      } else {
+        breakerHaloMat.opacity = 0;
+        breakerLedMat.color.setHex(0x4ef080);
+      }
+      if (surgeActive) {
+        const scr = Math.sin(elapsedTime * 31.0) > 0;
+        pendantBulbMat.color.setHex(scr ? 0x6dff8e : 0x1a3b22);
+      }
+    },
+    setPowerState(online: boolean, surgeGreen = false) {
+      powerOnline = online;
+      surgeActive = surgeGreen;
+      breakerLeverPivot.rotation.x = online ? 0.42 : -0.68;
+      chargerLedMat.color.setHex(online ? 0xffb84d : 0x332010);
+      if (!online) {
+        pendantBulbMat.color.setHex(0x3a3228);
+      }
+    },
+    getInteractableTarget(worldPos: THREE.Vector3, worldDir: THREE.Vector3) {
+      // Only active when inside the cabin
+      const lx = worldPos.x - TOWER_POS.x;
+      const lz = worldPos.z - TOWER_POS.z;
+      if (Math.abs(lx) > 2.45 || Math.abs(lz) > 2.45) return null;
+
+      let best: { id: CabinInteractableId; label: string; score: number } | null = null;
+      for (const item of interactTargets) {
+        tmpTargetWorld.copy(item.local).add(group.position);
+        tmpToTarget.subVectors(tmpTargetWorld, worldPos);
+        const dist = tmpToTarget.length();
+        if (dist > item.maxDist) continue;
+        tmpToTarget.normalize();
+        const dot = tmpToTarget.dot(worldDir);
+        const minDot = item.id === 'breaker' ? 0.72 : 0.84;
+        if (dot < minDot) continue;
+        const score = dot - dist * 0.06;
+        if (!best || score > best.score) {
+          best = {
+            id: item.id,
+            label:
+              item.id === 'breaker' && powerOnline
+                ? 'Breaker Panel (ONLINE)'
+                : item.label,
+            score,
+          };
+        }
+      }
+      return best ? { id: best.id, label: best.label } : null;
     },
     applyMood(windowWarmth: number, lampIntensity: number, zoomAmount: number) {
-      // Crystal-clear architectural window panes: subtle cool/IBL sheen at night, zero milky emissive haze or glare
       const binoClear = 1 - Math.min(1, zoomAmount * 1.15);
       glassMat.opacity = (0.04 + windowWarmth * 0.032) * binoClear + 0.018 * (1 - binoClear);
       glassMat.envMapIntensity = (0.35 + windowWarmth * 0.35) * binoClear;
       glassMat.emissiveIntensity = 0.0;
 
-      // Overhead tungsten pendant bulb glow
-      const lit = Math.min(1, lampIntensity / 8.0);
-      pendantBulbMat.color.setRGB(
-        0.72 + lit * 0.85,
-        0.62 + lit * 0.58,
-        0.46 + lit * 0.22,
-      );
+      if (!surgeActive) {
+        const lit = powerOnline ? Math.min(1, lampIntensity / 8.0) : 0;
+        pendantBulbMat.color.setRGB(
+          powerOnline ? 0.72 + lit * 0.85 : 0.24,
+          powerOnline ? 0.62 + lit * 0.58 : 0.22,
+          powerOnline ? 0.46 + lit * 0.22 : 0.20,
+        );
+      }
     },
     dispose() {
       mapTex.dispose();
+      snapshotTexList.forEach((t) => t.dispose());
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();

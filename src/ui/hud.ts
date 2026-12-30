@@ -5,6 +5,18 @@ export interface RenderStats {
   triangles: number;
 }
 
+export interface GameplayHudState {
+  visible: boolean;
+  shiftLabel: string;
+  clockText: string;
+  trust: number;
+  maxTrust: number;
+  thermalAmount: number;
+  battery: number;
+  powerOnline: boolean;
+  interactLabel: string | null;
+}
+
 export interface HudController {
   update: (
     telemetry: PlayerTelemetry,
@@ -12,15 +24,17 @@ export interface HudController {
     dt: number,
     renderStats?: RenderStats,
     moodLabel?: string,
+    gameplay?: GameplayHudState,
   ) => void;
   showMoodToast: (label: string, id: number) => void;
+  showDispatchSubtitle: (text: string, durationMs?: number) => void;
   toggleFps: () => boolean;
   setFpsVisible: (visible: boolean) => void;
   dispose: () => void;
 }
 
 export function createHud(container: HTMLElement): HudController {
-  // Top compass bearing & sector estimate
+  // Top-center compass bearing & sector estimate
   const compass = document.createElement('div');
   compass.className = 'hud-compass';
   compass.id = 'hud-compass';
@@ -32,19 +46,54 @@ export function createHud(container: HTMLElement): HudController {
   const sectorEl = document.createElement('div');
   sectorEl.className = 'hud-compass-sector';
   sectorEl.textContent = 'SECTOR A3';
-
   compass.append(bearingEl, sectorEl);
 
-  // Brief preset switch toast pill below compass
+  // Top-left minimal shift clock + quiet Dispatch Trust pips
+  const shiftBadge = document.createElement('div');
+  shiftBadge.className = 'hud-shift-badge hidden';
+  shiftBadge.id = 'hud-shift-badge';
+  shiftBadge.innerHTML = `
+    <div class="hud-shift-row">
+      <span class="hud-shift-name" id="hud-shift-name">NIGHT 1</span>
+      <span class="hud-shift-clock" id="hud-shift-clock">12:00 AM</span>
+    </div>
+    <div class="hud-trust-row">
+      <span class="hud-trust-label">TRUST</span>
+      <div class="hud-trust-pips" id="hud-trust-pips"></div>
+      <span class="hud-power-dot" id="hud-power-dot" title="Tower Power"></span>
+    </div>
+  `;
+
+  // Top-right subtle thermal battery pill (visible when thermal active or low)
+  const thermalPill = document.createElement('div');
+  thermalPill.className = 'hud-thermal-pill hidden';
+  thermalPill.id = 'hud-thermal-pill';
+  thermalPill.innerHTML = `
+    <span class="hud-thermal-tag">NV</span>
+    <div class="hud-thermal-bar"><div class="hud-thermal-fill" id="hud-thermal-fill"></div></div>
+    <span class="hud-thermal-pct" id="hud-thermal-pct">100%</span>
+  `;
+
+  // Brief mood preset switch toast
   const moodToast = document.createElement('div');
   moodToast.className = 'hud-mood-toast';
   moodToast.id = 'hud-mood-toast';
   let toastTimeout = 0;
 
-  // Subtle center interact reticle
+  // Center interact reticle + contextual [E] prompt
   const reticle = document.createElement('div');
   reticle.className = 'hud-reticle';
   reticle.id = 'hud-reticle';
+
+  const interactPrompt = document.createElement('div');
+  interactPrompt.className = 'hud-interact hidden';
+  interactPrompt.id = 'hud-interact';
+
+  // Dispatch subtitle toast at bottom-center
+  const subtitleEl = document.createElement('div');
+  subtitleEl.className = 'hud-subtitle hidden';
+  subtitleEl.id = 'hud-subtitle';
+  let subTimeout = 0;
 
   // Toggleable FPS & draw-call debug badge (press P)
   const fpsEl = document.createElement('div');
@@ -53,7 +102,17 @@ export function createHud(container: HTMLElement): HudController {
   fpsEl.textContent = '60 FPS · 0 DC · 0k Δ';
   let fpsVisible = false;
 
-  // Dual-lens binocular vignette overlay (SVG cutout mask + subtle reticle)
+  // Clean Thermal / Night-Vision Scope frame overlay (T)
+  const thermalOverlay = document.createElement('div');
+  thermalOverlay.className = 'thermal-overlay';
+  thermalOverlay.id = 'thermal-overlay';
+  thermalOverlay.innerHTML = `
+    <div class="thermal-corners"></div>
+    <div class="thermal-label-top">THERMAL / NV SCOPE • ACTIVE</div>
+    <div class="thermal-hint-bot">HOT: BRIGHT &nbsp;|&nbsp; COLD ANOMALY: DARK/FLICKER</div>
+  `;
+
+  // Dual-lens binocular vignette overlay (Hold RMB) with live sector/bearing readout
   const bino = document.createElement('div');
   bino.className = 'binocular-overlay';
   bino.id = 'binocular-overlay';
@@ -78,23 +137,41 @@ export function createHud(container: HTMLElement): HudController {
           </g>
         </mask>
       </defs>
-      <!-- Soft inner optical vignette only around the OUTER rim of the combined dual-lens silhouette -->
       <rect width="1600" height="900" fill="rgba(6,5,4,0.68)" mask="url(#binoSoftEdge)" />
-      <!-- Hard crisp binocular housing border -->
       <rect width="1600" height="900" fill="#050403" mask="url(#binoCutout)" />
     </svg>
     <div class="binocular-reticle">
       <div class="binocular-center-gap"></div>
     </div>
-    <div class="binocular-zoom-tag">4.0×</div>
+    <div class="binocular-zoom-tag" id="bino-readout">4.0× • SECTOR A3 • 000°</div>
   `;
 
-  container.append(bino, compass, moodToast, reticle, fpsEl);
+  container.append(
+    thermalOverlay,
+    bino,
+    compass,
+    shiftBadge,
+    thermalPill,
+    moodToast,
+    reticle,
+    interactPrompt,
+    subtitleEl,
+    fpsEl,
+  );
+
+  const shiftNameEl = shiftBadge.querySelector('#hud-shift-name') as HTMLElement;
+  const shiftClockEl = shiftBadge.querySelector('#hud-shift-clock') as HTMLElement;
+  const trustPipsEl = shiftBadge.querySelector('#hud-trust-pips') as HTMLElement;
+  const powerDotEl = shiftBadge.querySelector('#hud-power-dot') as HTMLElement;
+  const thermalFillEl = thermalPill.querySelector('#hud-thermal-fill') as HTMLElement;
+  const thermalPctEl = thermalPill.querySelector('#hud-thermal-pct') as HTMLElement;
+  const binoReadoutEl = bino.querySelector('#bino-readout') as HTMLElement;
 
   let frameAccum = 0;
   let frameCount = 0;
   let lastHeading = '';
   let lastSector = '';
+  let lastTrustKey = '';
 
   return {
     update(
@@ -103,9 +180,11 @@ export function createHud(container: HTMLElement): HudController {
       dt: number,
       renderStats?: RenderStats,
       moodLabel?: string,
+      gameplay?: GameplayHudState,
     ) {
       const roundedDeg = Math.round(telemetry.headingDeg) % 360;
-      const degStr = `${String(roundedDeg).padStart(3, '0')}° • ${telemetry.cardinal}`;
+      const degPadded = String(roundedDeg).padStart(3, '0');
+      const degStr = `${degPadded}° • ${telemetry.cardinal}`;
       if (degStr !== lastHeading) {
         bearingEl.textContent = degStr;
         lastHeading = degStr;
@@ -117,8 +196,62 @@ export function createHud(container: HTMLElement): HudController {
         lastSector = secStr;
       }
 
-      bino.style.opacity = zoomAmount > 0.02 ? zoomAmount.toFixed(3) : '0';
-      reticle.style.opacity = Math.max(0, 1 - zoomAmount * 1.4).toFixed(3);
+      if (zoomAmount > 0.02) {
+        bino.style.visibility = 'visible';
+        bino.style.opacity = zoomAmount.toFixed(3);
+        binoReadoutEl.textContent = `4.0× • SECTOR ${telemetry.sector} • ${degPadded}°`;
+      } else {
+        bino.style.opacity = '0';
+        bino.style.visibility = 'hidden';
+      }
+
+      if (gameplay) {
+        const showPlayHud = gameplay.visible;
+        compass.classList.toggle('hidden', !showPlayHud);
+        reticle.classList.toggle('hidden', !showPlayHud);
+        reticle.style.opacity = showPlayHud ? Math.max(0, 1 - zoomAmount * 1.4).toFixed(3) : '0';
+
+        shiftBadge.classList.toggle('hidden', !showPlayHud);
+        if (showPlayHud) {
+          shiftNameEl.textContent = gameplay.shiftLabel;
+          shiftClockEl.textContent = gameplay.clockText;
+
+          const trustKey = `${gameplay.trust}/${gameplay.maxTrust}/${gameplay.powerOnline}`;
+          if (trustKey !== lastTrustKey) {
+            trustPipsEl.innerHTML = '';
+            for (let i = 0; i < gameplay.maxTrust; i++) {
+              const pip = document.createElement('span');
+              pip.className = `trust-pip${i < gameplay.trust ? ' filled' : ''}`;
+              trustPipsEl.appendChild(pip);
+            }
+            powerDotEl.classList.toggle('offline', !gameplay.powerOnline);
+            powerDotEl.title = gameplay.powerOnline ? 'Power Online' : 'Breaker Tripped!';
+            lastTrustKey = trustKey;
+          }
+
+          thermalPill.classList.remove('hidden');
+          thermalFillEl.style.width = `${Math.round(gameplay.battery)}%`;
+          thermalFillEl.classList.toggle('low', gameplay.battery < 25);
+          thermalPill.classList.toggle('active', gameplay.thermalAmount > 0.05);
+          thermalPctEl.textContent = `${Math.round(gameplay.battery)}%`;
+        } else {
+          thermalPill.classList.add('hidden');
+        }
+
+        const thermalVisible = showPlayHud && gameplay.thermalAmount > 0.02;
+        thermalOverlay.style.visibility = thermalVisible ? 'visible' : 'hidden';
+        thermalOverlay.style.opacity = thermalVisible ? gameplay.thermalAmount.toFixed(3) : '0';
+        thermalOverlay.dataset.active = thermalVisible ? 'true' : 'false';
+
+        if (showPlayHud && gameplay.interactLabel && zoomAmount < 0.25) {
+          interactPrompt.textContent = gameplay.interactLabel;
+          interactPrompt.classList.remove('hidden');
+        } else {
+          interactPrompt.classList.add('hidden');
+        }
+      } else {
+        reticle.style.opacity = Math.max(0, 1 - zoomAmount * 1.4).toFixed(3);
+      }
 
       if (fpsVisible) {
         frameAccum += dt;
@@ -147,11 +280,18 @@ export function createHud(container: HTMLElement): HudController {
       toastTimeout = window.setTimeout(() => {
         moodToast.classList.remove('visible');
       }, 2200);
-      // Force immediate refresh on debug HUD
       if (fpsVisible) {
         fpsEl.textContent = '0 DC';
         frameAccum = 0.4;
       }
+    },
+    showDispatchSubtitle(text: string, durationMs = 5200) {
+      subtitleEl.textContent = text;
+      subtitleEl.classList.remove('hidden');
+      window.clearTimeout(subTimeout);
+      subTimeout = window.setTimeout(() => {
+        subtitleEl.classList.add('hidden');
+      }, durationMs);
     },
     toggleFps(): boolean {
       fpsVisible = !fpsVisible;
@@ -164,10 +304,16 @@ export function createHud(container: HTMLElement): HudController {
     },
     dispose() {
       window.clearTimeout(toastTimeout);
+      window.clearTimeout(subTimeout);
+      thermalOverlay.remove();
       bino.remove();
       compass.remove();
+      shiftBadge.remove();
+      thermalPill.remove();
       moodToast.remove();
       reticle.remove();
+      interactPrompt.remove();
+      subtitleEl.remove();
       fpsEl.remove();
     },
   };

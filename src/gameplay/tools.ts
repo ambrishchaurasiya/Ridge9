@@ -6,18 +6,26 @@ export const BINOCULAR_FOV = 15; // 4.0x optical zoom
 
 export interface ToolsUpdateResult {
   fovScale: number;
-  zoomAmount: number; // 0 = naked eye, 1 = full binoculars
+  zoomAmount: number;
   swayPitch: number;
   swayYaw: number;
   searchlightOn: boolean;
+  thermalAmount: number; // 0..1 smooth blend
+  thermalActive: boolean;
+  battery: number; // 0..100
+  beamOrigin: THREE.Vector3;
+  beamDir: THREE.Vector3;
 }
 
 export class LookoutTools {
   public searchlightOn = false;
+  public thermalOn = false;
+  public battery = 100;
 
   private readonly camera: THREE.PerspectiveCamera;
   private currentFov = DEFAULT_FOV;
   private searchlightIntensity = 0;
+  private thermalBlend = 0;
 
   private readonly spotLight: THREE.SpotLight;
   private readonly spotTarget: THREE.Object3D;
@@ -33,14 +41,12 @@ export class LookoutTools {
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.camera = camera;
 
-    // Movable tower searchlight spotlight illuminating nearby surfaces & distant trees/shoreline
     this.spotLight = new THREE.SpotLight(0xfff0ce, 0, 260, Math.PI * 0.13, 0.52, 0.75);
     this.spotLight.castShadow = false;
     this.spotTarget = new THREE.Object3D();
     scene.add(this.spotLight, this.spotTarget);
     this.spotLight.target = this.spotTarget;
 
-    // Custom GLSL volumetric beam cone aligned along -Y from narrow origin (top) to wide end (bottom)
     const coneLen = 140;
     this.coneGeo = new THREE.CylinderGeometry(0.18, 22.0, coneLen, 28, 1, true);
     this.coneGeo.translate(0, -coneLen * 0.5, 0);
@@ -61,8 +67,51 @@ export class LookoutTools {
     this.searchlightOn = enabled;
   }
 
+  public toggleThermal(): boolean {
+    if (!this.thermalOn && this.battery <= 4) {
+      return false;
+    }
+    this.thermalOn = !this.thermalOn;
+    return this.thermalOn;
+  }
+
+  public setThermal(enabled: boolean): void {
+    this.thermalOn = enabled;
+  }
+
+  public rechargeBattery(amount: number): void {
+    this.battery = Math.max(0, Math.min(100, this.battery + amount));
+  }
+
+  public getBeamOrigin(): THREE.Vector3 {
+    return this.tmpOrigin;
+  }
+
+  public reset(): void {
+    this.searchlightOn = false;
+    this.searchlightIntensity = 0;
+    this.thermalOn = false;
+    this.battery = 100;
+    this.thermalBlend = 0;
+    this.currentFov = DEFAULT_FOV;
+    this.camera.fov = DEFAULT_FOV;
+    this.camera.updateProjectionMatrix();
+    this.spotLight.intensity = 0;
+    this.coneMesh.visible = false;
+  }
+
   public update(dt: number, elapsedTime: number, zoomHeld: boolean): ToolsUpdateResult {
     const clampedDt = Math.min(dt, 0.05);
+
+    // Thermal Scope battery drain while active
+    if (this.thermalOn) {
+      this.battery = Math.max(0, this.battery - clampedDt * 5.8);
+      if (this.battery <= 0.1) {
+        this.thermalOn = false;
+      }
+    }
+    const targetThermal = this.thermalOn ? 1 : 0;
+    this.thermalBlend += (targetThermal - this.thermalBlend) * (1 - Math.exp(-11 * clampedDt));
 
     // Smooth FOV interpolation for binoculars
     const targetFov = zoomHeld ? BINOCULAR_FOV : DEFAULT_FOV;
@@ -80,20 +129,17 @@ export class LookoutTools {
     );
     const fovScale = this.currentFov / DEFAULT_FOV;
 
-    // Subtle organic breathing sway while holding binoculars
     const swayAmt = zoomAmount * 0.0022;
     const swayPitch =
       swayAmt * (Math.sin(elapsedTime * 1.15) * 0.72 + Math.sin(elapsedTime * 2.31) * 0.28);
     const swayYaw =
       swayAmt * (Math.cos(elapsedTime * 0.87) * 0.65 + Math.sin(elapsedTime * 1.73) * 0.35);
 
-    // Smooth searchlight toggle ramp
     const targetInt = this.searchlightOn ? 1 : 0;
     this.searchlightIntensity += (targetInt - this.searchlightIntensity) * (1 - Math.exp(-12 * clampedDt));
 
     this.camera.getWorldDirection(this.tmpDir);
 
-    // Offset beam slightly downward-right so it reads like a mounted spotlight beside the observer
     const right = new THREE.Vector3(-this.tmpDir.z, 0, this.tmpDir.x).normalize();
     this.tmpOrigin
       .copy(this.camera.position)
@@ -120,6 +166,11 @@ export class LookoutTools {
       swayPitch,
       swayYaw,
       searchlightOn: this.searchlightOn,
+      thermalAmount: this.thermalBlend,
+      thermalActive: this.thermalOn,
+      battery: this.battery,
+      beamOrigin: this.tmpOrigin,
+      beamDir: this.tmpDir,
     };
   }
 

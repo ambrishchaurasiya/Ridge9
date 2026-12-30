@@ -6,6 +6,7 @@ export interface SkyBundle {
   material: THREE.ShaderMaterial;
   iblScene: THREE.Scene;
   update: (elapsedTime: number) => void;
+  setBloodMoon: (amount: number) => void;
   dispose: () => void;
 }
 
@@ -28,6 +29,11 @@ export function createSkyDome(sunDirection: THREE.Vector3): SkyBundle {
     iblScene,
     update(elapsedTime: number) {
       material.uniforms.uTime.value = elapsedTime;
+    },
+    setBloodMoon(amount: number) {
+      const a = Math.max(0, Math.min(1, amount));
+      material.uniforms.uMoonScale.value = 1.0 + a * 1.45;
+      material.uniforms.uBloodMoon.value = a;
     },
     dispose() {
       iblGeo.dispose();

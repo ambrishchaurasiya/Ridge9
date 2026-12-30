@@ -1,0 +1,176 @@
+export interface SummaryStats {
+  shiftTitle: string;
+  correct: number;
+  missed: number;
+  falseAlarms: number;
+  grade: 'S' | 'A' | 'B' | 'C';
+  hasNextShift: boolean;
+}
+
+export interface GameOverlaysController {
+  isAnyOpen: () => boolean;
+  isPauseOpen: () => boolean;
+  showPause: () => void;
+  hidePause: () => void;
+  showSummary: (stats: SummaryStats) => void;
+  showFail: (reason: string, correct: number, survivalStr: string) => void;
+  hideEndScreens: () => void;
+  dispose: () => void;
+}
+
+export function createGameOverlays(
+  container: HTMLElement,
+  callbacks: {
+    onResume: () => void;
+    onRestart: () => void;
+    onNextShift: () => void;
+    onReturnMenu: () => void;
+  },
+): GameOverlaysController {
+  // 1. Pause Menu (Esc)
+  const pauseWrap = document.createElement('div');
+  pauseWrap.className = 'modal-overlay hidden';
+  pauseWrap.id = 'pause-overlay';
+  pauseWrap.innerHTML = `
+    <div class="status-card">
+      <div class="modal-kicker">RIDGE 9 • SHIFT PAUSED</div>
+      <div class="modal-title" style="margin-bottom:14px;">PAUSED</div>
+      <div class="pause-controls-list">
+        <span>WASD</span> Move &nbsp;·&nbsp; <span>RMB</span> Binoculars<br/>
+        <span>T</span> Thermal Scope &nbsp;·&nbsp; <span>F</span> Searchlight<br/>
+        <span>R</span> Radio &nbsp;·&nbsp; <span>M</span> Sector Map &nbsp;·&nbsp; <span>E</span> Interact
+      </div>
+      <div class="status-btn-stack">
+        <button type="button" class="entry-btn" id="pause-resume-btn">Resume Watch</button>
+        <button type="button" class="secondary-btn" id="pause-restart-btn">Restart Shift</button>
+        <button type="button" class="secondary-btn" id="pause-menu-btn">Return to Menu</button>
+      </div>
+    </div>
+  `;
+
+  // 2. Shift Complete Summary (06:00 AM Dawn!)
+  const summaryWrap = document.createElement('div');
+  summaryWrap.className = 'modal-overlay hidden';
+  summaryWrap.id = 'summary-overlay';
+
+  // 3. Fail / Blackout Screen
+  const failWrap = document.createElement('div');
+  failWrap.className = 'modal-overlay fail-blackout hidden';
+  failWrap.id = 'fail-overlay';
+
+  container.append(pauseWrap, summaryWrap, failWrap);
+
+  pauseWrap.querySelector('#pause-resume-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    callbacks.onResume();
+  });
+  pauseWrap.querySelector('#pause-restart-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    callbacks.onRestart();
+  });
+  pauseWrap.querySelector('#pause-menu-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    callbacks.onReturnMenu();
+  });
+
+  let pauseOpen = false;
+  let endOpen = false;
+
+  const showPause = () => {
+    pauseOpen = true;
+    pauseWrap.classList.remove('hidden');
+  };
+  const hidePause = () => {
+    pauseOpen = false;
+    pauseWrap.classList.add('hidden');
+  };
+
+  const hideEndScreens = () => {
+    endOpen = false;
+    summaryWrap.classList.add('hidden');
+    failWrap.classList.add('hidden');
+  };
+
+  const showSummary = (stats: SummaryStats) => {
+    pauseOpen = false;
+    endOpen = true;
+    pauseWrap.classList.add('hidden');
+    failWrap.classList.add('hidden');
+    summaryWrap.innerHTML = `
+      <div class="status-card">
+        <div class="modal-kicker">06:00 AM • DAWN RELIEF ARRIVED</div>
+        <div class="modal-title">${stats.shiftTitle}</div>
+        <div class="grade-badge grade-${stats.grade.toLowerCase()}">${stats.grade}</div>
+        <div class="summary-stats-grid">
+          <div><span class="stat-val">${stats.correct}</span><span class="stat-lbl">CORRECT</span></div>
+          <div><span class="stat-val">${stats.missed}</span><span class="stat-lbl">MISSED</span></div>
+          <div><span class="stat-val">${stats.falseAlarms}</span><span class="stat-lbl">FALSE ALARMS</span></div>
+        </div>
+        <div class="status-btn-stack">
+          ${stats.hasNextShift ? '<button type="button" class="entry-btn" id="summary-next-btn">Next Shift</button>' : ''}
+          <button type="button" class="secondary-btn" id="summary-retry-btn">Replay Shift</button>
+          <button type="button" class="secondary-btn" id="summary-menu-btn">Main Menu</button>
+        </div>
+      </div>
+    `;
+    summaryWrap.querySelector('#summary-next-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      callbacks.onNextShift();
+    });
+    summaryWrap.querySelector('#summary-retry-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      callbacks.onRestart();
+    });
+    summaryWrap.querySelector('#summary-menu-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      callbacks.onReturnMenu();
+    });
+    summaryWrap.classList.remove('hidden');
+  };
+
+  const showFail = (reason: string, correct: number, survivalStr: string) => {
+    pauseOpen = false;
+    endOpen = true;
+    pauseWrap.classList.add('hidden');
+    summaryWrap.classList.add('hidden');
+    failWrap.innerHTML = `
+      <div class="status-card fail-card">
+        <div class="modal-kicker fail-kicker">SHIFT LOST</div>
+        <div class="modal-title fail-title">CONTACT TERMINATED</div>
+        <p class="fail-reason">${reason}</p>
+        <div class="summary-stats-grid" style="grid-template-columns:1fr 1fr;">
+          <div><span class="stat-val">${correct}</span><span class="stat-lbl">CONFIRMED</span></div>
+          <div><span class="stat-val">${survivalStr}</span><span class="stat-lbl">DURATION</span></div>
+        </div>
+        <div class="status-btn-stack">
+          <button type="button" class="entry-btn" id="fail-retry-btn">Retry Shift</button>
+          <button type="button" class="secondary-btn" id="fail-menu-btn">Return to Menu</button>
+        </div>
+      </div>
+    `;
+    failWrap.querySelector('#fail-retry-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      callbacks.onRestart();
+    });
+    failWrap.querySelector('#fail-menu-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      callbacks.onReturnMenu();
+    });
+    failWrap.classList.remove('hidden');
+  };
+
+  return {
+    isAnyOpen: () => pauseOpen || endOpen,
+    isPauseOpen: () => pauseOpen,
+    showPause,
+    hidePause,
+    showSummary,
+    showFail,
+    hideEndScreens,
+    dispose() {
+      pauseWrap.remove();
+      summaryWrap.remove();
+      failWrap.remove();
+    },
+  };
+}

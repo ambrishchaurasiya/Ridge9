@@ -1,47 +1,87 @@
+import {
+  SHIFT_DEFINITIONS,
+  SHIFT_ORDER,
+  formatDuration,
+  loadEndlessRecord,
+  type ShiftId,
+} from '../gameplay/shiftClock';
+
 export interface MainMenuController {
   setVisible: (visible: boolean) => void;
+  refreshRecords: () => void;
   dispose: () => void;
 }
 
 export function createMainMenu(
   container: HTMLElement,
-  onEnter: () => void,
+  onStartShift: (shiftId: ShiftId) => void,
 ): MainMenuController {
   const overlay = document.createElement('div');
   overlay.className = 'entry-overlay';
   overlay.id = 'entry-overlay';
 
+  const titleWrap = document.createElement('div');
+  titleWrap.className = 'entry-title-wrap';
   const title = document.createElement('h1');
   title.className = 'entry-title';
   title.textContent = 'RIDGE 9';
+  const tagline = document.createElement('div');
+  tagline.className = 'entry-tagline';
+  tagline.textContent = 'FIRE LOOKOUT • SECTOR WATCH';
+  titleWrap.append(title, tagline);
 
-  const btn = document.createElement('button');
-  btn.className = 'entry-btn';
-  btn.id = 'enter-lookout-btn';
-  btn.type = 'button';
-  btn.textContent = 'Enter Lookout';
+  const shiftPanel = document.createElement('div');
+  shiftPanel.className = 'shift-select-panel';
+  shiftPanel.id = 'shift-select-panel';
+
+  const recordLine = document.createElement('div');
+  recordLine.className = 'shift-record-line';
+
+  const buttonsWrap = document.createElement('div');
+  buttonsWrap.className = 'shift-grid';
+
+  for (const id of SHIFT_ORDER) {
+    const def = SHIFT_DEFINITIONS[id];
+    const btn = document.createElement('button');
+    btn.className = `shift-card${id === 'tutorial' ? ' shift-card-accent' : ''}`;
+    btn.id = `shift-btn-${id}`;
+    btn.type = 'button';
+    btn.innerHTML = `
+      <span class="shift-card-title">${def.title}</span>
+      <span class="shift-card-sub">${def.subtitle}</span>
+    `;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onStartShift(id);
+    });
+    buttonsWrap.appendChild(btn);
+  }
 
   const hints = document.createElement('div');
   hints.className = 'entry-controls';
   hints.innerHTML =
-    '<span>WASD</span> Move &nbsp;·&nbsp; <span>MOUSE</span> Look &nbsp;·&nbsp; <span>RMB</span> Binoculars &nbsp;·&nbsp; <span>F</span> Searchlight &nbsp;·&nbsp; <span>P</span> FPS &nbsp;·&nbsp; <span>ESC</span> Release';
+    '<span>WASD</span> Move &nbsp;·&nbsp; <span>RMB</span> Binoculars &nbsp;·&nbsp; <span>T</span> Thermal &nbsp;·&nbsp; <span>F</span> Searchlight &nbsp;·&nbsp; <span>R</span> Radio &nbsp;·&nbsp; <span>M</span> Map &nbsp;·&nbsp; <span>E</span> Interact';
 
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    onEnter();
-  });
-
-  const bottomGroup = document.createElement('div');
-  bottomGroup.className = 'entry-bottom';
-  bottomGroup.append(btn, hints);
-
-  overlay.append(title, bottomGroup);
+  shiftPanel.append(buttonsWrap, recordLine, hints);
+  overlay.append(titleWrap, shiftPanel);
   container.appendChild(overlay);
+
+  const refreshRecords = () => {
+    const rec = loadEndlessRecord();
+    if (rec.bestSeconds > 0 || rec.bestReports > 0) {
+      recordLine.textContent = `ENDLESS BEST: ${formatDuration(rec.bestSeconds)} • ${rec.bestReports} REPORTS`;
+    } else {
+      recordLine.textContent = 'SELECT A SHIFT TO BEGIN WATCH';
+    }
+  };
+  refreshRecords();
 
   return {
     setVisible(visible: boolean) {
+      if (visible) refreshRecords();
       overlay.classList.toggle('hidden', !visible);
     },
+    refreshRecords,
     dispose() {
       overlay.remove();
     },
