@@ -280,6 +280,8 @@ function createTerrainSplatMap(): THREE.DataTexture {
 
 export interface TerrainBundle {
   mesh: THREE.Mesh;
+  update: (elapsedTime: number) => void;
+  setCloudShadows: (strength: number) => void;
   dispose: () => void;
 }
 
@@ -297,9 +299,9 @@ export function createTerrainMesh(textures: ProceduralTextureLibrary): TerrainBu
   geometry.computeVertexNormals();
 
   const splatMap = createTerrainSplatMap();
-  const material = createTerrainPbrMaterial(splatMap, textures.rockDetail, textures.groundMicro);
+  const terrainMat = createTerrainPbrMaterial(splatMap, textures.rockDetail, textures.groundMicro);
 
-  const mesh = new THREE.Mesh(geometry, material);
+  const mesh = new THREE.Mesh(geometry, terrainMat.material);
   mesh.name = 'ValleyTerrain';
   mesh.receiveShadow = true;
   mesh.castShadow = false;
@@ -309,10 +311,16 @@ export function createTerrainMesh(textures: ProceduralTextureLibrary): TerrainBu
 
   return {
     mesh,
+    update(elapsedTime: number) {
+      terrainMat.updateTime(elapsedTime);
+    },
+    setCloudShadows(strength: number) {
+      terrainMat.setCloudShadows(strength);
+    },
     dispose() {
       splatMap.dispose();
       geometry.dispose();
-      material.dispose();
+      terrainMat.material.dispose();
     },
   };
 }

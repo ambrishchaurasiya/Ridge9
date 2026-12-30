@@ -16,6 +16,7 @@ export interface ForestBundle {
   group: THREE.Group;
   treeCount: number;
   clutterCount: number;
+  applySss: (lightDir: THREE.Vector3, colorHex: number, strength: number) => void;
   dispose: () => void;
 }
 
@@ -312,6 +313,64 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     metalness: 0.0,
   });
 
+  const sssLightDir = { value: new THREE.Vector3(-0.9, 0.22, 0.28).normalize() };
+  const sssColor = { value: new THREE.Color(0xffc268) };
+  const sssStrength = { value: 0.48 };
+
+  const attachFoliageSss = (mat: THREE.MeshStandardMaterial, cacheKey: string, factor: number) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uSssLightDir = sssLightDir;
+      shader.uniforms.uSssColor = sssColor;
+      shader.uniforms.uSssStrength = sssStrength;
+      shader.uniforms.uSssFactor = { value: factor };
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          /* glsl */ `
+          #include <common>
+          varying vec3 vFolWorldPos;
+          `,
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          /* glsl */ `
+          #include <worldpos_vertex>
+          vec4 fPos = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            fPos = instanceMatrix * fPos;
+          #endif
+          vFolWorldPos = (modelMatrix * fPos).xyz;
+          `,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          /* glsl */ `
+          #include <common>
+          uniform vec3 uSssLightDir;
+          uniform vec3 uSssColor;
+          uniform float uSssStrength;
+          uniform float uSssFactor;
+          varying vec3 vFolWorldPos;
+          `,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          /* glsl */ `
+          #include <emissivemap_fragment>
+          // Subtle view-dependent backlit translucency (SSS wrap lighting) — warm rim glow through needles
+          vec3 fViewDir = normalize(vFolWorldPos - cameraPosition);
+          float backScatter = pow(clamp(dot(fViewDir, normalize(uSssLightDir)), 0.0, 1.0), 3.2);
+          float wrapGlow = 0.22 + 0.78 * backScatter;
+          totalEmissiveRadiance += diffuseColor.rgb * uSssColor * (wrapGlow * uSssStrength * uSssFactor * 0.55);
+          `,
+        );
+    };
+    mat.customProgramCacheKey = () => cacheKey;
+  };
+
   const foliageMat = new THREE.MeshStandardMaterial({
     map: textures.pineFrondMap,
     alphaTest: 0.45,
@@ -320,6 +379,7 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     roughness: 0.84,
     metalness: 0.0,
   });
+  attachFoliageSss(foliageMat, 'ridge9-foliage-sss-v1', 1.0);
 
   const dummy = new THREE.Object3D();
   const cDeep = new THREE.Color(0x526b48);
@@ -488,6 +548,7 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     roughness: 0.88,
     metalness: 0.0,
   });
+  attachFoliageSss(fernMat, 'ridge9-fern-sss-v1', 0.85);
   const grassMat = new THREE.MeshStandardMaterial({
     map: textures.grassTuftMap,
     alphaTest: 0.42,
@@ -495,6 +556,7 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     roughness: 0.9,
     metalness: 0.0,
   });
+  attachFoliageSss(grassMat, 'ridge9-grass-sss-v1', 0.9);
 
   const fernList: Array<{ x: number; y: number; z: number; s: number; ry: number; shade: number }> = [];
   const grassList: Array<{ x: number; y: number; z: number; s: number; ry: number; shade: number }> = [];
@@ -584,6 +646,11 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     group,
     treeCount: sprucePlacements.length + pinePlacements.length + snagPlacements.length,
     clutterCount: fernList.length + grassList.length,
+    applySss(lightDir: THREE.Vector3, colorHex: number, strength: number) {
+      sssLightDir.value.copy(lightDir).normalize();
+      sssColor.value.setHex(colorHex);
+      sssStrength.value = strength;
+    },
     dispose() {
       spruce.trunkGeo.dispose();
       spruce.foliageGeo.dispose();

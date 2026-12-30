@@ -27,9 +27,11 @@ export function createRenderer(canvas: HTMLCanvasElement): RendererBundle {
 
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
+  // ACES Filmic tone mapping & linear->sRGB encoding run EXACTLY ONCE inside
+  // src/engine/postProcessing.ts so HDR scene output is never double-tone-mapped.
+  renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.setClearColor(0xdca97e, 1);

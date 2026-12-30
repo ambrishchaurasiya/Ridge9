@@ -3,7 +3,11 @@ import './ui/styles.css';
 
 import { SoundEngine } from './audio/soundEngine';
 import { InputManager } from './engine/input';
-import { createGoldenHourLighting } from './engine/lighting';
+import {
+  createLightingRig,
+  type TimeOfDayId,
+  type TimeOfDayPreset,
+} from './engine/lighting';
 import { createPostProcessing } from './engine/postProcessing';
 import { createRenderer } from './engine/renderer';
 import { attachResizeHandler } from './engine/resize';
@@ -27,10 +31,11 @@ export interface Ridge9DebugHandle {
   setPose: (x: number, z: number, headingDeg: number, pitchDeg: number) => void;
   setZoom: (zoomed: boolean) => void;
   setSearchlight: (on: boolean) => void;
+  setMood: (id: TimeOfDayId) => void;
   setFpsVisible: (visible: boolean) => void;
   setMenuVisible: (visible: boolean) => void;
   getTelemetry: () => ReturnType<PlayerController['getTelemetry']>;
-  getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number };
+  getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number; mood: string };
   snapToolsNow: () => void;
 }
 
@@ -47,7 +52,7 @@ function bootstrap(): void {
     throw new Error('Missing #game-canvas or #ui-root elements in index.html.');
   }
 
-  // 1. Engine & Renderer (WebGL2)
+  // 1. Engine & Linear HDR WebGL2 Renderer (single ACES pass lives in postProcessing.ts)
   const { renderer } = createRenderer(canvas);
   const postProcessing = createPostProcessing(renderer);
   const scene = new THREE.Scene();
@@ -62,8 +67,9 @@ function bootstrap(): void {
   // 2. Pure-code Seamless Procedural PBR & Alpha-Cut Texture Library
   const textures = createProceduralTextureLibrary();
 
-  // 3. Lighting & Atmospheric Sky
-  const lighting = createGoldenHourLighting(
+  // 3. Dynamic Time-of-Day Lighting Rig + PMREM IBL + Atmospheric Sky
+  const lighting = createLightingRig(
+    renderer,
     scene,
     new THREE.Vector3(TOWER_POS.x, TOWER_DECK_Y, TOWER_POS.z),
     TOWER_DECK_Y,
@@ -71,7 +77,7 @@ function bootstrap(): void {
   const sky = createSkyDome(lighting.sunDirection);
   scene.add(sky.mesh);
 
-  // 4. World: Domain-Warped Terrain, Lake, Alpha-Cut Forest & Clutter, Landmarks, Tower
+  // 4. World: Domain-Warped Terrain, Lake, Alpha-Cut Forest & SSS, Landmarks, Tower
   const terrain = createTerrainMesh(textures);
   scene.add(terrain.mesh);
 
@@ -100,6 +106,31 @@ function bootstrap(): void {
   const sectorMap = createSectorMap();
   void sectorMap;
 
+  let activePreset: TimeOfDayPreset = lighting.applyPreset(1, sky.material, sky.iblScene);
+
+  const selectMood = (id: TimeOfDayId, showToast = true) => {
+    activePreset = lighting.applyPreset(id, sky.material, sky.iblScene);
+    terrain.setCloudShadows(activePreset.terrain.cloudShadowStrength);
+    lake.applyMood(activePreset, lighting.activeKeyDirection);
+    forest.applySss(
+      lighting.activeKeyDirection,
+      activePreset.sss.color,
+      activePreset.sss.strength,
+    );
+    postProcessing.setGrading(activePreset.grading);
+    tower.applyMood(
+      activePreset.lights.cabinWindowWarmth,
+      activePreset.lights.cabinLampIntensity,
+      0,
+    );
+    if (showToast) {
+      hud.showMoodToast(activePreset.label, id);
+    }
+  };
+
+  // Initial sync for Default Preset 1 (Golden Sunset)
+  selectMood(1, false);
+
   let enteredOnce = false;
   let debugZoomOverride: boolean | null = null;
 
@@ -110,7 +141,7 @@ function bootstrap(): void {
     input.requestPointerLock();
   });
 
-  // 7. Input Handling
+  // 7. Input Handling (includes temporary Phase B debug keys 1-5)
   let currentFovScale = 1.0;
 
   const input = new InputManager(canvas, {
@@ -120,6 +151,9 @@ function bootstrap(): void {
     },
     onToggleFps: () => {
       hud.toggleFps();
+    },
+    onSelectMood: (id) => {
+      selectMood(id, true);
     },
     onPointerLockChange: (locked) => {
       if (locked) {
@@ -160,6 +194,9 @@ function bootstrap(): void {
     setSearchlight(on) {
       tools.setSearchlight(on);
     },
+    setMood(id) {
+      selectMood(id, true);
+    },
     setFpsVisible(visible) {
       hud.setFpsVisible(visible);
     },
@@ -175,6 +212,7 @@ function bootstrap(): void {
         triangles: renderer.info.render.triangles,
         trees: forest.treeCount,
         clutter: forest.clutterCount,
+        mood: activePreset.label,
       };
     },
     snapToolsNow() {
@@ -198,23 +236,43 @@ function bootstrap(): void {
 
     shiftClock.update(dt);
     sky.update(elapsedTime);
+    terrain.update(elapsedTime);
     lake.update(elapsedTime);
     tower.update(elapsedTime);
-    landmarks.update(elapsedTime);
+    landmarks.update(elapsedTime, activePreset.lights.beaconScale);
 
     const zoomHeld = debugZoomOverride ?? input.state.zoomHeld;
     const toolsState = tools.update(dt, elapsedTime, zoomHeld);
     currentFovScale = toolsState.fovScale;
+
+    // Subtle flicker on warm cabin tungsten bulb when on (Twilight/Night/Storm) + clear glass in binoculars
+    const flicker =
+      activePreset.lights.cabinLampIntensity > 4
+        ? 1.0 + Math.sin(elapsedTime * 7.3) * 0.025 + Math.sin(elapsedTime * 19.1) * 0.015
+        : 1.0;
+    lighting.cabinFillLight.intensity = activePreset.lights.cabinLampIntensity * flicker;
+    lighting.deskLampLight.intensity = activePreset.lights.deskLampIntensity * flicker;
+    tower.applyMood(
+      activePreset.lights.cabinWindowWarmth,
+      activePreset.lights.cabinLampIntensity * flicker,
+      toolsState.zoomAmount,
+    );
 
     player.update(dt, input.state, toolsState.swayPitch, toolsState.swayYaw);
 
     const telemetry = player.getTelemetry();
     postProcessing.render(scene, camera);
 
-    hud.update(telemetry, toolsState.zoomAmount, dt, {
-      calls: renderer.info.render.calls,
-      triangles: renderer.info.render.triangles,
-    });
+    hud.update(
+      telemetry,
+      toolsState.zoomAmount,
+      dt,
+      {
+        calls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+      },
+      activePreset.label,
+    );
   };
 
   rafId = requestAnimationFrame(tick);

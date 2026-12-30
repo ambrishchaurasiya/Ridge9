@@ -11,6 +11,7 @@ export interface InputState {
 export interface InputCallbacks {
   onToggleSearchlight?: () => void;
   onToggleFps?: () => void;
+  onSelectMood?: (id: 1 | 2 | 3 | 4 | 5) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onMouseDelta?: (dx: number, dy: number) => void;
   onZoomChange?: (zoomed: boolean) => void;
@@ -48,6 +49,16 @@ export class InputManager {
       this.callbacks.onToggleSearchlight?.();
     } else if (e.code === 'KeyP' || key === 'p') {
       this.callbacks.onToggleFps?.();
+    } else if (e.code === 'Digit1' || key === '1') {
+      this.callbacks.onSelectMood?.(1);
+    } else if (e.code === 'Digit2' || key === '2') {
+      this.callbacks.onSelectMood?.(2);
+    } else if (e.code === 'Digit3' || key === '3') {
+      this.callbacks.onSelectMood?.(3);
+    } else if (e.code === 'Digit4' || key === '4') {
+      this.callbacks.onSelectMood?.(4);
+    } else if (e.code === 'Digit5' || key === '5') {
+      this.callbacks.onSelectMood?.(5);
     }
   };
 

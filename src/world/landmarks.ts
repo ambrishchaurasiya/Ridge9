@@ -6,7 +6,7 @@ import { getRoadPoints, getTerrainHeight } from './terrain';
 
 export interface LandmarksBundle {
   group: THREE.Group;
-  update: (elapsedTime: number) => void;
+  update: (elapsedTime: number, beaconScale?: number) => void;
   dispose: () => void;
 }
 
@@ -612,7 +612,7 @@ export function createLandmarks(textures: ProceduralTextureLibrary): LandmarksBu
 
   return {
     group,
-    update(elapsedTime: number) {
+    update(elapsedTime: number, beaconScale = 1.0) {
       const cycle = elapsedTime % 1.6;
       const pulse =
         cycle < 0.28
@@ -622,15 +622,19 @@ export function createLandmarks(textures: ProceduralTextureLibrary): LandmarksBu
             : 0.08;
 
       for (const mat of radio.beaconMats) {
-        mat.color.setRGB(0.28 + pulse * 0.72, 0.04 + pulse * 0.12, 0.03 + pulse * 0.08);
+        mat.color.setRGB(
+          (0.32 + pulse * 0.68) * Math.max(1.0, beaconScale * 0.85),
+          0.04 + pulse * 0.14,
+          0.03 + pulse * 0.09,
+        );
       }
       for (const halo of radio.beaconHalos) {
         const hMat = halo.material as THREE.MeshBasicMaterial;
-        hMat.opacity = 0.08 + pulse * 0.62;
-        const s = 0.8 + pulse * 0.65;
+        hMat.opacity = Math.min(0.95, (0.08 + pulse * 0.62) * beaconScale);
+        const s = (0.8 + pulse * 0.68) * (0.9 + beaconScale * 0.18);
         halo.scale.setScalar(halo === radio.beaconHalos[0] ? s : s * 0.65);
       }
-      radio.beaconLight.intensity = 4 + pulse * 26;
+      radio.beaconLight.intensity = (4 + pulse * 26) * beaconScale;
     },
     dispose() {
       group.traverse((obj) => {

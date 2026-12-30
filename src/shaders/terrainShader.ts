@@ -15,16 +15,25 @@ import type { PbrTextureSet } from '../world/proceduralTextures';
  * - Glossy darkened wet shoreline band (water level up to ~1.25m, noise-modulated)
  * - Darkened ground-contact dirt/moss around tower, cabin, and radio pads
  */
+export interface TerrainMaterialBundle {
+  material: THREE.MeshStandardMaterial;
+  setCloudShadows: (strength: number) => void;
+  updateTime: (elapsedTime: number) => void;
+}
+
 export function createTerrainPbrMaterial(
   splatMap: THREE.DataTexture,
   rockDetail: PbrTextureSet,
   groundMicro: THREE.CanvasTexture,
-): THREE.MeshStandardMaterial {
+): TerrainMaterialBundle {
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 1.0,
     metalness: 0.02,
   });
+
+  const uTime = { value: 0 };
+  const uCloudShadowStrength = { value: 0.44 };
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSplatMap = { value: splatMap };
@@ -34,6 +43,8 @@ export function createTerrainPbrMaterial(
     shader.uniforms.uMicroMap = { value: groundMicro };
     shader.uniforms.uWorldSize = { value: WORLD_SIZE };
     shader.uniforms.uWaterLevel = { value: WATER_LEVEL };
+    shader.uniforms.uTime = uTime;
+    shader.uniforms.uCloudShadowStrength = uCloudShadowStrength;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -66,6 +77,8 @@ export function createTerrainPbrMaterial(
         uniform sampler2D uMicroMap;
         uniform float uWorldSize;
         uniform float uWaterLevel;
+        uniform float uTime;
+        uniform float uCloudShadowStrength;
 
         varying vec3 vTerrainWorldPos;
         varying vec3 vTerrainWorldNormal;
@@ -174,6 +187,13 @@ export function createTerrainPbrMaterial(
         // Gentle macro slope AO darkening in concavities/under cliffs
         r9Alb *= mix(1.0, 0.84, smoothstep(0.18, 0.65, r9Slope) * (1.0 - rockMask * 0.5));
 
+        // Subtle procedural moving cloud shadows drifting slowly across the 2km valley
+        vec2 cShadUv1 = r9P.xz * 0.00145 + vec2(uTime * 0.011, uTime * 0.0045);
+        vec2 cShadUv2 = mat2(0.76, -0.65, 0.65, 0.76) * r9P.xz * 0.0029 + vec2(uTime * 0.016, -uTime * 0.006);
+        float cShadowSample = texture2D(uMicroMap, cShadUv1).r * 0.65 + texture2D(uMicroMap, cShadUv2).r * 0.35;
+        float cShadowMask = smoothstep(0.46, 0.74, cShadowSample) * uCloudShadowStrength;
+        r9Alb *= mix(1.0, 0.56, clamp(cShadowMask, 0.0, 0.72));
+
         diffuseColor.rgb = r9Alb;
         `,
       )
@@ -206,6 +226,14 @@ export function createTerrainPbrMaterial(
       );
   };
 
-  material.customProgramCacheKey = () => 'ridge9-terrain-pbr-triplanar-v1';
-  return material;
+  material.customProgramCacheKey = () => 'ridge9-terrain-pbr-triplanar-v2';
+  return {
+    material,
+    setCloudShadows(strength: number) {
+      uCloudShadowStrength.value = strength;
+    },
+    updateTime(elapsedTime: number) {
+      uTime.value = elapsedTime;
+    },
+  };
 }

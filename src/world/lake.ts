@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { TimeOfDayPreset } from '../engine/lighting';
 import { createWaterMaterial } from '../shaders/waterShader';
 import { LAKE_CENTER, LAKE_RADIUS_X, LAKE_RADIUS_Z, WATER_LEVEL } from './constants';
 import { getTerrainHeight } from './terrain';
@@ -6,6 +7,7 @@ import { getTerrainHeight } from './terrain';
 export interface LakeBundle {
   mesh: THREE.Mesh;
   update: (elapsedTime: number) => void;
+  applyMood: (preset: TimeOfDayPreset, keyDirection: THREE.Vector3) => void;
   dispose: () => void;
 }
 
@@ -41,6 +43,18 @@ export function createLake(
     mesh,
     update(elapsedTime: number) {
       material.uniforms.uTime.value = elapsedTime;
+    },
+    applyMood(preset: TimeOfDayPreset, keyDirection: THREE.Vector3) {
+      const u = material.uniforms;
+      (u.uSunDir.value as THREE.Vector3).copy(keyDirection);
+      (u.uFogColor.value as THREE.Color).setHex(preset.fog.color);
+      u.uFogDensity.value = preset.fog.density;
+      (u.uShallowColor.value as THREE.Color).setHex(preset.water.shallow);
+      (u.uDeepColor.value as THREE.Color).setHex(preset.water.deep);
+      (u.uReflHorizon.value as THREE.Color).setHex(preset.water.reflHorizon);
+      (u.uReflZenith.value as THREE.Color).setHex(preset.water.reflZenith);
+      (u.uSpecColor.value as THREE.Color).setHex(preset.water.specColor);
+      u.uSpecStrength.value = preset.water.specStrength;
     },
     dispose() {
       geometry.dispose();

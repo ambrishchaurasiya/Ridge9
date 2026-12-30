@@ -100,9 +100,9 @@ export function createTriplanarRockMaterial(
 
         // Horizontal sedimentary warmth bands + granite crevices
         float strataBand = sin(rkP.y * 0.38 + mVar * 2.2) * 0.5 + 0.5;
-        vec3 graniteBase = mix(rMacro, rMicro, 0.38) * 1.18;
-        vec3 warmBand = vec3(1.16, 1.00, 0.85);
-        vec3 coolBand = vec3(0.88, 0.85, 0.83);
+        vec3 graniteBase = mix(rMacro, rMicro, 0.38) * 0.94;
+        vec3 warmBand = vec3(1.10, 0.98, 0.88);
+        vec3 coolBand = vec3(0.86, 0.85, 0.86);
         graniteBase *= mix(coolBand, warmBand, strataBand * 0.65 + mVar * 0.25);
 
         // Crevice AO darkening

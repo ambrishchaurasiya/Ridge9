@@ -135,6 +135,30 @@ body {
   }
 }
 
+.hud-mood-toast {
+  position: absolute;
+  top: 74px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-4px);
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: var(--surface-glass);
+  border: 1px solid var(--border-glass);
+  backdrop-filter: blur(6px);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: var(--amber);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.hud-mood-toast.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
 /* -------------------------------------------------------------------------- */
 /* Binocular Dual-Lens Vignette Overlay (Hold RMB)                            */
 /* -------------------------------------------------------------------------- */

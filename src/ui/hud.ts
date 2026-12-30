@@ -6,7 +6,14 @@ export interface RenderStats {
 }
 
 export interface HudController {
-  update: (telemetry: PlayerTelemetry, zoomAmount: number, dt: number, renderStats?: RenderStats) => void;
+  update: (
+    telemetry: PlayerTelemetry,
+    zoomAmount: number,
+    dt: number,
+    renderStats?: RenderStats,
+    moodLabel?: string,
+  ) => void;
+  showMoodToast: (label: string, id: number) => void;
   toggleFps: () => boolean;
   setFpsVisible: (visible: boolean) => void;
   dispose: () => void;
@@ -27,6 +34,12 @@ export function createHud(container: HTMLElement): HudController {
   sectorEl.textContent = 'SECTOR A3';
 
   compass.append(bearingEl, sectorEl);
+
+  // Brief preset switch toast pill below compass
+  const moodToast = document.createElement('div');
+  moodToast.className = 'hud-mood-toast';
+  moodToast.id = 'hud-mood-toast';
+  let toastTimeout = 0;
 
   // Subtle center interact reticle
   const reticle = document.createElement('div');
@@ -76,7 +89,7 @@ export function createHud(container: HTMLElement): HudController {
     <div class="binocular-zoom-tag">4.0×</div>
   `;
 
-  container.append(bino, compass, reticle, fpsEl);
+  container.append(bino, compass, moodToast, reticle, fpsEl);
 
   let frameAccum = 0;
   let frameCount = 0;
@@ -84,7 +97,13 @@ export function createHud(container: HTMLElement): HudController {
   let lastSector = '';
 
   return {
-    update(telemetry: PlayerTelemetry, zoomAmount: number, dt: number, renderStats?: RenderStats) {
+    update(
+      telemetry: PlayerTelemetry,
+      zoomAmount: number,
+      dt: number,
+      renderStats?: RenderStats,
+      moodLabel?: string,
+    ) {
       const roundedDeg = Math.round(telemetry.headingDeg) % 360;
       const degStr = `${String(roundedDeg).padStart(3, '0')}° • ${telemetry.cardinal}`;
       if (degStr !== lastHeading) {
@@ -98,28 +117,40 @@ export function createHud(container: HTMLElement): HudController {
         lastSector = secStr;
       }
 
-      // Smoothly cross-fade center dot into binocular optics overlay
       bino.style.opacity = zoomAmount > 0.02 ? zoomAmount.toFixed(3) : '0';
       reticle.style.opacity = Math.max(0, 1 - zoomAmount * 1.4).toFixed(3);
 
-      // Rolling FPS + draw calls + triangles readout updated every 0.35s (and immediately on first visible frame)
       if (fpsVisible) {
         frameAccum += dt;
         frameCount += 1;
         if (frameAccum >= 0.35 || fpsEl.textContent?.includes('0 DC')) {
           const fps = Math.max(1, Math.round(frameCount / Math.max(frameAccum, 0.001)));
+          const moodSuffix = moodLabel ? ` · ${moodLabel}` : '';
           if (renderStats) {
             const triStr =
               renderStats.triangles >= 1000
                 ? `${Math.round(renderStats.triangles / 1000)}k`
                 : `${renderStats.triangles}`;
-            fpsEl.textContent = `${fps} FPS · ${renderStats.calls} DC · ${triStr} Δ`;
+            fpsEl.textContent = `${fps} FPS · ${renderStats.calls} DC · ${triStr} Δ${moodSuffix}`;
           } else {
-            fpsEl.textContent = `${fps} FPS`;
+            fpsEl.textContent = `${fps} FPS${moodSuffix}`;
           }
           frameAccum = 0;
           frameCount = 0;
         }
+      }
+    },
+    showMoodToast(label: string, id: number) {
+      moodToast.textContent = `${id} · ${label.toUpperCase()}`;
+      moodToast.classList.add('visible');
+      window.clearTimeout(toastTimeout);
+      toastTimeout = window.setTimeout(() => {
+        moodToast.classList.remove('visible');
+      }, 2200);
+      // Force immediate refresh on debug HUD
+      if (fpsVisible) {
+        fpsEl.textContent = '0 DC';
+        frameAccum = 0.4;
       }
     },
     toggleFps(): boolean {
@@ -132,8 +163,10 @@ export function createHud(container: HTMLElement): HudController {
       fpsEl.classList.toggle('visible', fpsVisible);
     },
     dispose() {
+      window.clearTimeout(toastTimeout);
       bino.remove();
       compass.remove();
+      moodToast.remove();
       reticle.remove();
       fpsEl.remove();
     },

@@ -6,11 +6,17 @@ export interface WaterShaderUniforms {
   uSunDir: THREE.IUniform<THREE.Vector3>;
   uFogColor: THREE.IUniform<THREE.Color>;
   uFogDensity: THREE.IUniform<number>;
+  uShallowColor: THREE.IUniform<THREE.Color>;
+  uDeepColor: THREE.IUniform<THREE.Color>;
+  uReflHorizon: THREE.IUniform<THREE.Color>;
+  uReflZenith: THREE.IUniform<THREE.Color>;
+  uSpecColor: THREE.IUniform<THREE.Color>;
+  uSpecStrength: THREE.IUniform<number>;
 }
 
 /**
- * Organic alpine lake water shader with domain-warped FBM ripples
- * (zero checkerboard interference), Fresnel sky/sun reflection, and fog blending.
+ * Organic alpine lake water shader with domain-warped FBM ripples,
+ * horizon-synced sky/sun/moon Fresnel reflections, and exponential fog blending.
  */
 export function createWaterMaterial(
   sunDirection: THREE.Vector3,
@@ -22,6 +28,12 @@ export function createWaterMaterial(
     uSunDir: { value: sunDirection.clone().normalize() },
     uFogColor: { value: fogColor.clone() },
     uFogDensity: { value: fogDensity },
+    uShallowColor: { value: new THREE.Color(0x3b6c6c) },
+    uDeepColor: { value: new THREE.Color(0x16384c) },
+    uReflHorizon: { value: new THREE.Color(0xf0a870) },
+    uReflZenith: { value: new THREE.Color(0x4573a8) },
+    uSpecColor: { value: new THREE.Color(0xffdea3) },
+    uSpecStrength: { value: 1.0 },
   };
 
   return new THREE.ShaderMaterial({
@@ -56,6 +68,12 @@ export function createWaterMaterial(
       uniform vec3 uSunDir;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
+      uniform vec3 uShallowColor;
+      uniform vec3 uDeepColor;
+      uniform vec3 uReflHorizon;
+      uniform vec3 uReflZenith;
+      uniform vec3 uSpecColor;
+      uniform float uSpecStrength;
 
       varying vec3 vWorldPos;
       varying float vDepth;
@@ -90,7 +108,6 @@ export function createWaterMaterial(
       void main() {
         vec2 p = vWorldPos.xz;
 
-        // Finite-difference normal from organic multi-octave drifting noise
         float eps = 0.45;
         float hC = rippleHeight(p);
         float hX = rippleHeight(p + vec2(eps, 0.0));
@@ -101,33 +118,27 @@ export function createWaterMaterial(
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
         vec3 sunDir = normalize(uSunDir);
 
-        // Fresnel blend between deep alpine teal water and warm golden sky reflection
         float ndotv = clamp(dot(normal, viewDir), 0.0, 1.0);
         float fresnel = pow(1.0 - ndotv, 3.6) * 0.78 + 0.12;
 
-        vec3 shallowCol = vec3(0.24, 0.43, 0.43);
-        vec3 deepCol    = vec3(0.09, 0.22, 0.30);
         float depthMix = smoothstep(0.25, 4.8, vDepth);
-        vec3 baseWater = mix(shallowCol, deepCol, depthMix);
+        vec3 baseWater = mix(uShallowColor, uDeepColor, depthMix);
 
         vec3 reflDir = reflect(-viewDir, normal);
         float skyHeight = clamp(reflDir.y, 0.0, 1.0);
-        vec3 reflHorizon = vec3(0.95, 0.72, 0.50);
-        vec3 reflZenith = vec3(0.31, 0.49, 0.69);
-        vec3 reflCol = mix(reflHorizon, reflZenith, smoothstep(0.0, 0.46, skyHeight));
+        vec3 reflCol = mix(uReflHorizon, uReflZenith, smoothstep(0.0, 0.46, skyHeight));
 
-        float sunRefl = pow(max(dot(reflDir, sunDir), 0.0), 160.0);
-        float sunSpread = pow(max(dot(reflDir, sunDir), 0.0), 20.0);
-        reflCol += vec3(1.0, 0.87, 0.64) * (sunRefl * 2.1 + sunSpread * 0.28);
+        float sunRefl = pow(max(dot(reflDir, sunDir), 0.0), 150.0);
+        float sunSpread = pow(max(dot(reflDir, sunDir), 0.0), 18.0);
+        reflCol += uSpecColor * (sunRefl * 2.1 + sunSpread * 0.28) * uSpecStrength;
 
-        // Soft breeze streak variation across the lake surface
         float breeze = smoothstep(0.32, 0.74, hC);
         vec3 col = mix(baseWater, reflCol, fresnel) * (0.94 + breeze * 0.10);
 
-        // Subtle shoreline foam/wetness rim
+        // Subtle shoreline ripple edge tinted softly toward horizon atmosphere
         float edge = 1.0 - smoothstep(0.05, 0.65, vDepth);
         float shoreWave = smoothstep(0.45, 0.80, sin(vDepth * 10.0 - uTime * 1.6 + hC * 3.0) * 0.5 + 0.5);
-        col = mix(col, vec3(0.87, 0.77, 0.65), edge * shoreWave * 0.24);
+        col = mix(col, mix(uReflHorizon, vec3(0.85, 0.82, 0.78), 0.4), edge * shoreWave * 0.22);
 
         // Match exponential fog seamlessly
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);

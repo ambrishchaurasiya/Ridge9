@@ -31,6 +31,7 @@ export interface TowerBundle {
   deckY: number;
   searchlightMountLocal: THREE.Vector3;
   update: (elapsedTime: number) => void;
+  applyMood: (windowWarmth: number, lampIntensity: number, zoomAmount: number) => void;
   dispose: () => void;
 }
 
@@ -158,11 +159,12 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     metalness: 0.06,
   });
   const glassMat = new THREE.MeshStandardMaterial({
-    color: 0xdbeaf2,
+    color: 0xbcd4e8,
     transparent: true,
-    opacity: 0.11,
-    roughness: 0.08,
-    metalness: 0.3,
+    opacity: 0.045,
+    roughness: 0.42,
+    metalness: 0.14,
+    envMapIntensity: 0.45,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
@@ -601,9 +603,10 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   const pendantShade = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.16, 12, 1, true), steelMat);
   pendantShade.position.set(0, 2.48, -0.35);
   group.add(pendantShade);
+  const pendantBulbMat = new THREE.MeshBasicMaterial({ color: 0xffe4ad });
   const pendantBulb = new THREE.Mesh(
     new THREE.SphereGeometry(0.06, 10, 8),
-    new THREE.MeshBasicMaterial({ color: 0xffe4ad }),
+    pendantBulbMat,
   );
   pendantBulb.position.set(0, 2.44, -0.35);
   group.add(pendantBulb);
@@ -806,6 +809,21 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     searchlightMountLocal,
     update(elapsedTime: number) {
       anemometer.rotation.y = elapsedTime * 2.1;
+    },
+    applyMood(windowWarmth: number, lampIntensity: number, zoomAmount: number) {
+      // Crystal-clear architectural window panes: subtle cool/IBL sheen at night, zero milky emissive haze or glare
+      const binoClear = 1 - Math.min(1, zoomAmount * 1.15);
+      glassMat.opacity = (0.04 + windowWarmth * 0.032) * binoClear + 0.018 * (1 - binoClear);
+      glassMat.envMapIntensity = (0.35 + windowWarmth * 0.35) * binoClear;
+      glassMat.emissiveIntensity = 0.0;
+
+      // Overhead tungsten pendant bulb glow
+      const lit = Math.min(1, lampIntensity / 8.0);
+      pendantBulbMat.color.setRGB(
+        0.72 + lit * 0.85,
+        0.62 + lit * 0.58,
+        0.46 + lit * 0.22,
+      );
     },
     dispose() {
       mapTex.dispose();
