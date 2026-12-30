@@ -1,0 +1,292 @@
+:root {
+  --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  --ivory: rgba(250, 241, 224, 0.94);
+  --ivory-soft: rgba(250, 241, 224, 0.68);
+  --ivory-faint: rgba(250, 241, 224, 0.25);
+  --amber: #f2b46d;
+  --surface-glass: rgba(20, 16, 14, 0.42);
+  --border-glass: rgba(250, 241, 224, 0.16);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #2b211a;
+  color: var(--ivory);
+  font-family: var(--font-display);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+#game-canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  cursor: crosshair;
+}
+
+#ui-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Minimal Top Compass Bearing & Sector Estimate                              */
+/* -------------------------------------------------------------------------- */
+.hud-compass {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 20px 8px;
+  border-radius: 999px;
+  background: var(--surface-glass);
+  border: 1px solid var(--border-glass);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.2);
+  transition: opacity 0.25s ease;
+}
+
+.hud-compass-bearing {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  color: var(--ivory);
+  line-height: 1;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.hud-compass-sector {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  color: var(--amber);
+  opacity: 0.92;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Center Minimal Interact Reticle                                            */
+/* -------------------------------------------------------------------------- */
+.hud-reticle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 248, 234, 0.88);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.32),
+    0 0 10px rgba(0, 0, 0, 0.28);
+  transition: opacity 0.15s ease;
+}
+
+/* -------------------------------------------------------------------------- */
+/* FPS Counter (Hidden by default, press P to toggle)                         */
+/* -------------------------------------------------------------------------- */
+.hud-fps {
+  position: absolute;
+  top: 22px;
+  right: 24px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: var(--surface-glass);
+  border: 1px solid var(--border-glass);
+  backdrop-filter: blur(6px);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--ivory);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.hud-fps.visible {
+  opacity: 1;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Binocular Dual-Lens Vignette Overlay (Hold RMB)                            */
+/* -------------------------------------------------------------------------- */
+.binocular-overlay {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+  overflow: hidden;
+}
+
+.binocular-mask {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.binocular-reticle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 168px;
+  height: 168px;
+  transform: translate(-50%, -50%);
+  opacity: 0.72;
+}
+
+.binocular-reticle::before,
+.binocular-reticle::after {
+  content: '';
+  position: absolute;
+  background: rgba(255, 240, 205, 0.52);
+}
+
+.binocular-reticle::before {
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1px;
+  transform: translateY(-50%);
+}
+
+.binocular-reticle::after {
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(-50%);
+}
+
+.binocular-center-gap {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 240, 205, 0.78);
+  box-shadow: 0 0 0 2px rgba(10, 8, 7, 0.25);
+}
+
+.binocular-zoom-tag {
+  position: absolute;
+  bottom: 12%;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.2em;
+  color: rgba(255, 240, 205, 0.75);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Minimal Title / Resume Entry Overlay                                       */
+/* -------------------------------------------------------------------------- */
+.entry-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 94px 0 30px;
+  background: linear-gradient(
+    to top,
+    rgba(22, 16, 12, 0.48) 0%,
+    rgba(22, 16, 12, 0.06) 24%,
+    rgba(22, 16, 12, 0) 60%
+  );
+  pointer-events: auto;
+  transition: opacity 0.35s ease, visibility 0.35s ease;
+}
+
+.entry-overlay.hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.entry-title {
+  font-family: var(--font-display);
+  font-size: clamp(32px, 4.6vw, 54px);
+  font-weight: 600;
+  letter-spacing: 0.28em;
+  padding-left: 0.28em;
+  color: var(--ivory);
+  text-shadow: 0 4px 28px rgba(0, 0, 0, 0.38);
+  margin: 0;
+}
+
+.entry-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.entry-btn {
+  appearance: none;
+  border: 1px solid rgba(250, 241, 224, 0.34);
+  background: rgba(28, 20, 15, 0.55);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--ivory);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  padding: 12px 30px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+  margin-bottom: 18px;
+}
+
+.entry-btn:hover {
+  background: rgba(242, 180, 109, 0.22);
+  border-color: var(--amber);
+  transform: translateY(-1px);
+}
+
+.entry-btn:active {
+  transform: translateY(0);
+}
+
+.entry-controls {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--ivory-soft);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
+  text-align: center;
+  padding: 0 16px;
+}
+
+.entry-controls span {
+  color: var(--amber);
+}

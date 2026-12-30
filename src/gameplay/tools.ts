@@ -1,0 +1,133 @@
+import * as THREE from 'three';
+import { createSearchlightConeMaterial } from '../shaders/searchlightShader';
+
+export const DEFAULT_FOV = 60;
+export const BINOCULAR_FOV = 15; // 4.0x optical zoom
+
+export interface ToolsUpdateResult {
+  fovScale: number;
+  zoomAmount: number; // 0 = naked eye, 1 = full binoculars
+  swayPitch: number;
+  swayYaw: number;
+  searchlightOn: boolean;
+}
+
+export class LookoutTools {
+  public searchlightOn = false;
+
+  private readonly camera: THREE.PerspectiveCamera;
+  private currentFov = DEFAULT_FOV;
+  private searchlightIntensity = 0;
+
+  private readonly spotLight: THREE.SpotLight;
+  private readonly spotTarget: THREE.Object3D;
+  private readonly coneMesh: THREE.Mesh;
+  private readonly coneMat: THREE.ShaderMaterial;
+  private readonly coneGeo: THREE.CylinderGeometry;
+
+  private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpOrigin = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly coneAxis = new THREE.Vector3(0, -1, 0);
+
+  constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+    this.camera = camera;
+
+    // Movable tower searchlight spotlight illuminating nearby surfaces & distant trees/shoreline
+    this.spotLight = new THREE.SpotLight(0xfff0ce, 0, 260, Math.PI * 0.13, 0.52, 0.75);
+    this.spotLight.castShadow = false;
+    this.spotTarget = new THREE.Object3D();
+    scene.add(this.spotLight, this.spotTarget);
+    this.spotLight.target = this.spotTarget;
+
+    // Custom GLSL volumetric beam cone aligned along -Y from narrow origin (top) to wide end (bottom)
+    const coneLen = 140;
+    this.coneGeo = new THREE.CylinderGeometry(0.18, 22.0, coneLen, 28, 1, true);
+    this.coneGeo.translate(0, -coneLen * 0.5, 0);
+    this.coneMat = createSearchlightConeMaterial();
+    this.coneMesh = new THREE.Mesh(this.coneGeo, this.coneMat);
+    this.coneMesh.name = 'SearchlightVolumetricCone';
+    this.coneMesh.visible = false;
+    this.coneMesh.renderOrder = 5;
+    scene.add(this.coneMesh);
+  }
+
+  public toggleSearchlight(): boolean {
+    this.searchlightOn = !this.searchlightOn;
+    return this.searchlightOn;
+  }
+
+  public setSearchlight(enabled: boolean): void {
+    this.searchlightOn = enabled;
+  }
+
+  public update(dt: number, elapsedTime: number, zoomHeld: boolean): ToolsUpdateResult {
+    const clampedDt = Math.min(dt, 0.05);
+
+    // Smooth FOV interpolation for binoculars
+    const targetFov = zoomHeld ? BINOCULAR_FOV : DEFAULT_FOV;
+    const fovBlend = 1 - Math.exp(-10.5 * clampedDt);
+    this.currentFov += (targetFov - this.currentFov) * fovBlend;
+
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.01) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const zoomAmount = Math.max(
+      0,
+      Math.min(1, (DEFAULT_FOV - this.currentFov) / (DEFAULT_FOV - BINOCULAR_FOV)),
+    );
+    const fovScale = this.currentFov / DEFAULT_FOV;
+
+    // Subtle organic breathing sway while holding binoculars
+    const swayAmt = zoomAmount * 0.0022;
+    const swayPitch =
+      swayAmt * (Math.sin(elapsedTime * 1.15) * 0.72 + Math.sin(elapsedTime * 2.31) * 0.28);
+    const swayYaw =
+      swayAmt * (Math.cos(elapsedTime * 0.87) * 0.65 + Math.sin(elapsedTime * 1.73) * 0.35);
+
+    // Smooth searchlight toggle ramp
+    const targetInt = this.searchlightOn ? 1 : 0;
+    this.searchlightIntensity += (targetInt - this.searchlightIntensity) * (1 - Math.exp(-12 * clampedDt));
+
+    this.camera.getWorldDirection(this.tmpDir);
+
+    // Offset beam slightly downward-right so it reads like a mounted spotlight beside the observer
+    const right = new THREE.Vector3(-this.tmpDir.z, 0, this.tmpDir.x).normalize();
+    this.tmpOrigin
+      .copy(this.camera.position)
+      .addScaledVector(this.tmpDir, 0.65)
+      .addScaledVector(right, 0.22);
+    this.tmpOrigin.y -= 0.08;
+
+    this.spotLight.position.copy(this.tmpOrigin);
+    this.spotTarget.position.copy(this.tmpOrigin).addScaledVector(this.tmpDir, 90);
+    this.spotLight.intensity = this.searchlightIntensity * 55;
+
+    this.coneMat.uniforms.uTime.value = elapsedTime;
+    this.coneMat.uniforms.uIntensity.value = this.searchlightIntensity;
+    this.coneMesh.visible = this.searchlightIntensity > 0.01;
+    if (this.coneMesh.visible) {
+      this.coneMesh.position.copy(this.tmpOrigin);
+      this.tmpQuat.setFromUnitVectors(this.coneAxis, this.tmpDir);
+      this.coneMesh.quaternion.copy(this.tmpQuat);
+    }
+
+    return {
+      fovScale,
+      zoomAmount,
+      swayPitch,
+      swayYaw,
+      searchlightOn: this.searchlightOn,
+    };
+  }
+
+  public dispose(): void {
+    this.coneGeo.dispose();
+    this.coneMat.dispose();
+    this.spotLight.removeFromParent();
+    this.spotTarget.removeFromParent();
+    this.coneMesh.removeFromParent();
+  }
+}
