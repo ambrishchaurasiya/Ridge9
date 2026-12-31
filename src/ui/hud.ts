@@ -29,6 +29,11 @@ export interface GameplayHudState {
   objectiveTitle?: string;
   objectiveItems?: ObjectiveItem[];
   tutorialHints?: TutorialKeyHint[];
+  stamina?: number; // 0..100 (hidden when >= 99)
+  driving?: boolean;
+  jeepSpeedKmh?: number;
+  jeepCamMode?: 'cab' | 'chase';
+  jeepLightsOn?: boolean;
 }
 
 export interface HudController {
@@ -171,6 +176,20 @@ export function createHud(container: HTMLElement): HudController {
     <div class="binocular-zoom-tag" id="bino-readout">4.0× • SECTOR A3 • 000°</div>
   `;
 
+  // Subtle bottom-center Stamina Bar (hidden when full)
+  const staminaWrap = document.createElement('div');
+  staminaWrap.className = 'hud-stamina-wrap';
+  staminaWrap.id = 'hud-stamina-wrap';
+  staminaWrap.style.opacity = '0';
+  const staminaFill = document.createElement('div');
+  staminaFill.className = 'hud-stamina-fill';
+  staminaWrap.appendChild(staminaFill);
+
+  // Compact bottom Driving Controls Hint Bar (shown while driving 4x4 jeep)
+  const drivingBar = document.createElement('div');
+  drivingBar.className = 'hud-driving-bar hidden';
+  drivingBar.id = 'hud-driving-bar';
+
   container.append(
     thermalOverlay,
     bino,
@@ -182,6 +201,8 @@ export function createHud(container: HTMLElement): HudController {
     reticle,
     interactPrompt,
     subtitleEl,
+    staminaWrap,
+    drivingBar,
     tutorialBar,
     fpsEl,
   );
@@ -280,10 +301,11 @@ export function createHud(container: HTMLElement): HudController {
             objectivePill.classList.add('hidden');
           }
 
-          // Unobtrusive bottom Tutorial key-hint bar (fades used hints & hides once all used)
+          // Unobtrusive bottom Tutorial key-hint bar (fades used hints & hides once all used or while driving)
+          const isDriving = Boolean(gameplay.driving);
           const hints = gameplay.tutorialHints ?? [];
           const remaining = hints.filter((h) => !h.used);
-          if (hints.length > 0 && remaining.length > 0 && zoomAmount < 0.25) {
+          if (!isDriving && hints.length > 0 && remaining.length > 0 && zoomAmount < 0.25) {
             const hintKey = hints.map((h) => `${h.used ? '1' : '0'}:${h.key}`).join('|');
             if (hintKey !== lastHintKey) {
               tutorialBar.innerHTML = hints
@@ -299,6 +321,27 @@ export function createHud(container: HTMLElement): HudController {
             tutorialBar.classList.add('hidden');
           }
 
+          // Driving controls bar
+          if (isDriving) {
+            const spd = Math.round(gameplay.jeepSpeedKmh ?? 0);
+            const camLbl = gameplay.jeepCamMode === 'chase' ? 'CHASE' : 'CAB';
+            const lgtLbl = gameplay.jeepLightsOn ? 'ON' : 'OFF';
+            drivingBar.innerHTML = `<span class="hud-driving-speed">${spd} KM/H</span><span><kbd>W/S</kbd>Drive</span><span><kbd>A/D</kbd>Steer</span><span><kbd>Space</kbd>Brake</span><span><kbd>L/F</kbd>Lights <em class="hud-driving-tag">${lgtLbl}</em></span><span><kbd>H</kbd>Horn</span><span><kbd>B/Tab</kbd>${camLbl}</span><span><kbd>E</kbd>Exit</span>`;
+            drivingBar.classList.remove('hidden');
+          } else {
+            drivingBar.classList.add('hidden');
+          }
+
+          // Subtle stamina bar (hidden when full or driving)
+          const stam = gameplay.stamina ?? 100;
+          if (!isDriving && stam < 99.0 && zoomAmount < 0.25) {
+            staminaWrap.style.opacity = '1';
+            staminaFill.style.width = `${Math.max(0, Math.min(100, stam)).toFixed(1)}%`;
+            staminaFill.classList.toggle('low', stam < 25);
+          } else {
+            staminaWrap.style.opacity = '0';
+          }
+
           thermalPill.classList.remove('hidden');
           thermalFillEl.style.width = `${Math.round(gameplay.battery)}%`;
           thermalFillEl.classList.toggle('low', gameplay.battery < 25);
@@ -308,6 +351,8 @@ export function createHud(container: HTMLElement): HudController {
           thermalPill.classList.add('hidden');
           objectivePill.classList.add('hidden');
           tutorialBar.classList.add('hidden');
+          drivingBar.classList.add('hidden');
+          staminaWrap.style.opacity = '0';
         }
 
         const thermalVisible = showPlayHud && gameplay.thermalAmount > 0.02;
@@ -389,11 +434,15 @@ export function createHud(container: HTMLElement): HudController {
       bino.remove();
       compass.remove();
       shiftBadge.remove();
+      objectivePill.remove();
       thermalPill.remove();
       moodToast.remove();
       reticle.remove();
       interactPrompt.remove();
       subtitleEl.remove();
+      staminaWrap.remove();
+      drivingBar.remove();
+      tutorialBar.remove();
       fpsEl.remove();
     },
   };

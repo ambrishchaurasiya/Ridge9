@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TimeOfDayId } from '../engine/lighting';
+import type { ShelterBox } from './colliders';
 import { LAKE_CENTER, TOWER_DECK_Y, TOWER_POS, WATER_LEVEL } from './constants';
 import { mulberry32 } from './noise';
 
@@ -18,6 +19,7 @@ export interface WeatherSystem {
   setMoodAndShift: (moodId: TimeOfDayId, isStormShift: boolean) => void;
   setQualityEnabled: (enabled: boolean) => void;
   setRainDrawCount: (count: number) => void;
+  setShelters: (shelters: ShelterBox[]) => void;
   update: (
     dt: number,
     elapsedTime: number,
@@ -27,13 +29,14 @@ export interface WeatherSystem {
   dispose: () => void;
 }
 
+const MAX_SHELTERS = 6;
+
 /**
  * Dynamic weather controller:
- * - Calm golden breeze at Sunset, soft mist at Dawn, crisp air at Night 1–2
- * - Heavy wind-tilted rainstorm + periodic lightning flashes on Storm Overcast (Preset 5) / Night 3
- * - GPU-animated falling rain streaks strictly culled outside the cabin roof & eave volume
- *   so rain NEVER falls inside the lookout cabin!
- * - Soft drifting low valley mist wisps pooling over the lake and shoreline hollows
+ * - Global camera-centered falling rain streaks using seamless world-space modulo wrapping
+ *   so rain pours uniformly EVERYWHERE across the 2km valley (on foot, trails, lake, 4x4 jeep!).
+ * - Strict multi-roof shelter culling inside watchtower eaves, generator shed, outhouse,
+ *   North cabin/porch, East radio shed, AND the 4x4 jeep cab when driving in 1st-person!
  */
 export function createWeatherSystem(): WeatherSystem {
   const group = new THREE.Group();
@@ -42,24 +45,24 @@ export function createWeatherSystem(): WeatherSystem {
   const rng = mulberry32(42077);
 
   // ---------------------------------------------------------------------------
-  // 1. GPU-Animated Wind-Tilted Rain Streaks (1,600 streaks, 1 draw call!)
+  // 1. GPU-Animated Global Camera-Centered Rain Streaks (1,600 streaks, 1 draw call!)
   // ---------------------------------------------------------------------------
   const dropCount = 1600;
-  const volW = 34.0;
-  const volH = 18.0;
-  const volD = 34.0;
+  const volW = 40.0;
+  const volH = 22.0;
+  const volD = 40.0;
 
   const positions = new Float32Array(dropCount * 2 * 3);
   const aEnds = new Float32Array(dropCount * 2); // 0 = head, 1 = tail
   const aSeeds = new Float32Array(dropCount * 2 * 3); // x: speed, y: phase, z: length
 
   for (let i = 0; i < dropCount; i++) {
-    const x = (rng() - 0.5) * volW;
+    const x = rng() * volW;
     const y = rng() * volH;
-    const z = (rng() - 0.5) * volD;
-    const speed = 15.0 + rng() * 9.0;
+    const z = rng() * volD;
+    const speed = 15.5 + rng() * 9.5;
     const phase = rng();
-    const len = 0.72 + rng() * 0.65;
+    const len = 0.78 + rng() * 0.68;
 
     for (let e = 0; e < 2; e++) {
       const idx = i * 2 + e;
@@ -77,36 +80,62 @@ export function createWeatherSystem(): WeatherSystem {
   rainGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   rainGeo.setAttribute('aEnd', new THREE.BufferAttribute(aEnds, 1));
   rainGeo.setAttribute('aSeed', new THREE.BufferAttribute(aSeeds, 3));
-  // Generous bounding sphere centered on tower so frustum culling never hides rain
-  rainGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 40);
+  rainGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 2000);
+
+  const shelterMinArr = Array.from({ length: MAX_SHELTERS }, () => new THREE.Vector3(9999, 9999, 9999));
+  const shelterMaxArr = Array.from({ length: MAX_SHELTERS }, () => new THREE.Vector3(-9999, -9999, -9999));
+  // Default shelter 0 = lookout watchtower cabin eaves
+  shelterMinArr[0].set(TOWER_POS.x - 4.45, TOWER_DECK_Y - 1.2, TOWER_POS.z - 4.45);
+  shelterMaxArr[0].set(TOWER_POS.x + 4.45, TOWER_DECK_Y + 5.15, TOWER_POS.z + 4.45);
 
   const rainUniforms = {
     uTime: { value: 0 },
     uRainIntensity: { value: 0 },
     uWindStrength: { value: 0.3 },
     uLightningFlash: { value: 0 },
-    uTowerPos: { value: new THREE.Vector3(TOWER_POS.x, TOWER_DECK_Y, TOWER_POS.z) },
+    uCameraPos: { value: new THREE.Vector3(TOWER_POS.x, TOWER_DECK_Y + 1.6, TOWER_POS.z) },
     uColor: { value: new THREE.Color(0xc5d6e6) },
     uVolSize: { value: new THREE.Vector3(volW, volH, volD) },
+    uShelterMin: { value: shelterMinArr },
+    uShelterMax: { value: shelterMaxArr },
+    uShelterCount: { value: 1 },
   };
 
   const rainMat = new THREE.ShaderMaterial({
-    name: 'Ridge9RainStreaks',
+    name: 'Ridge9GlobalRainStreaks',
     uniforms: rainUniforms,
     transparent: true,
     depthWrite: false,
     blending: THREE.NormalBlending,
     vertexShader: /* glsl */ `
+      #define MAX_SHELTERS 6
       attribute float aEnd;
       attribute vec3 aSeed;
 
       uniform float uTime;
       uniform float uWindStrength;
-      uniform vec3 uTowerPos;
+      uniform vec3 uCameraPos;
       uniform vec3 uVolSize;
+      uniform vec3 uShelterMin[MAX_SHELTERS];
+      uniform vec3 uShelterMax[MAX_SHELTERS];
+      uniform int uShelterCount;
 
       varying float vAlpha;
       varying float vEnd;
+
+      float isInsideAnyShelter(vec3 p) {
+        float hit = 0.0;
+        for (int i = 0; i < MAX_SHELTERS; i++) {
+          if (i >= uShelterCount) break;
+          vec3 mn = uShelterMin[i];
+          vec3 mx = uShelterMax[i];
+          float ix = step(mn.x, p.x) * step(p.x, mx.x);
+          float iy = step(mn.y, p.y) * step(p.y, mx.y);
+          float iz = step(mn.z, p.z) * step(p.z, mx.z);
+          hit = max(hit, ix * iy * iz);
+        }
+        return hit;
+      }
 
       void main() {
         float speed = aSeed.x * (0.85 + uWindStrength * 0.25);
@@ -114,38 +143,26 @@ export function createWeatherSystem(): WeatherSystem {
         float windSlopeX = 0.24 * uWindStrength;
         float windSlopeZ = 0.14 * uWindStrength;
 
-        // Loop vertically inside box centered around tower deck
-        float yLocal = mod(position.y - uTime * speed - aSeed.y * uVolSize.y, uVolSize.y) - 4.0;
-        float xLocal = mod(position.x + uTime * speed * windSlopeX + uVolSize.x * 0.5, uVolSize.x) - uVolSize.x * 0.5;
-        float zLocal = mod(position.z + uTime * speed * windSlopeZ + uVolSize.z * 0.5, uVolSize.z) - uVolSize.z * 0.5;
-
-        // Compute streak base position FIRST for strict per-streak cabin shelter culling
-        vec3 baseWorld = vec3(
-          uTowerPos.x + xLocal,
-          uTowerPos.y + yLocal,
-          uTowerPos.z + zLocal
+        vec3 halfBox = uVolSize * 0.5;
+        vec3 baseRaw = vec3(
+          position.x + uTime * speed * windSlopeX,
+          position.y - uTime * speed - aSeed.y * uVolSize.y,
+          position.z + uTime * speed * windSlopeZ
         );
+
+        // Seamless world-space modulo wrapping centered continuously on camera.position
+        vec3 rel = mod(baseRaw - uCameraPos + halfBox, uVolSize) - halfBox;
+        vec3 baseWorld = uCameraPos + rel;
 
         // Stretch tail upward opposite fall + wind direction
-        xLocal -= aEnd * len * windSlopeX;
-        yLocal += aEnd * len;
-        zLocal -= aEnd * len * windSlopeZ;
+        vec3 worldPos = baseWorld + vec3(-aEnd * len * windSlopeX, aEnd * len, -aEnd * len * windSlopeZ);
 
-        vec3 worldPos = vec3(
-          uTowerPos.x + xLocal,
-          uTowerPos.y + yLocal,
-          uTowerPos.z + zLocal
-        );
+        // Cull strictly inside ANY roof/cab shelter volume (check both head & tail!)
+        float shelterMask = 1.0 - max(isInsideAnyShelter(baseWorld), isInsideAnyShelter(worldPos));
 
-        // STRICT roof/cabin shelter culling on BOTH base & vertex with generous 4.4m eave clearance
-        float inEaveBase = step(abs(baseWorld.x - uTowerPos.x), 4.45) * step(abs(baseWorld.z - uTowerPos.z), 4.45) * step(baseWorld.y, uTowerPos.y + 5.15);
-        float inEaveVert = step(abs(worldPos.x - uTowerPos.x), 4.45) * step(abs(worldPos.z - uTowerPos.z), 4.45) * step(worldPos.y, uTowerPos.y + 5.15);
-        float shelterMask = 1.0 - max(inEaveBase, inEaveVert);
-
-        // Soft fade near box edges so streaks never pop abruptly
-        float distEdge = max(abs(xLocal) / (uVolSize.x * 0.5), abs(zLocal) / (uVolSize.z * 0.5));
-        float edgeFade = 1.0 - smoothstep(0.75, 1.0, distEdge);
-        float vertFade = smoothstep(-3.8, -1.5, yLocal) * (1.0 - smoothstep(10.5, 13.8, yLocal));
+        float distEdge = max(abs(rel.x) / halfBox.x, abs(rel.z) / halfBox.z);
+        float edgeFade = 1.0 - smoothstep(0.76, 1.0, distEdge);
+        float vertFade = 1.0 - smoothstep(halfBox.y * 0.65, halfBox.y, abs(rel.y));
 
         vAlpha = shelterMask * edgeFade * vertFade;
         vEnd = aEnd;
@@ -172,7 +189,6 @@ export function createWeatherSystem(): WeatherSystem {
 
   const rainMesh = new THREE.LineSegments(rainGeo, rainMat);
   rainMesh.name = 'StormRainStreaks';
-  rainMesh.position.set(TOWER_POS.x, TOWER_DECK_Y, TOWER_POS.z);
   rainMesh.renderOrder = 6;
   rainMesh.frustumCulled = false;
   rainMesh.visible = false;
@@ -300,6 +316,20 @@ export function createWeatherSystem(): WeatherSystem {
       const clamped = Math.max(0, Math.min(dropCount, Math.round(count)));
       rainGeo.setDrawRange(0, clamped * 2);
     },
+    setShelters(shelters: ShelterBox[]) {
+      const n = Math.min(MAX_SHELTERS, shelters.length);
+      rainUniforms.uShelterCount.value = n;
+      for (let i = 0; i < MAX_SHELTERS; i++) {
+        if (i < n) {
+          const s = shelters[i];
+          shelterMinArr[i].set(s.minX, s.minY, s.minZ);
+          shelterMaxArr[i].set(s.maxX, s.maxY, s.maxZ);
+        } else {
+          shelterMinArr[i].set(9999, 9999, 9999);
+          shelterMaxArr[i].set(-9999, -9999, -9999);
+        }
+      }
+    },
     update(dt, elapsedTime, cameraPos, onLightningStrike) {
       const clampedDt = Math.min(dt, 0.05);
       const blend = 1 - Math.exp(-1.4 * clampedDt);
@@ -307,10 +337,11 @@ export function createWeatherSystem(): WeatherSystem {
       curWind += (targetWind - curWind) * blend;
       curMist += (targetMist - curMist) * blend;
 
-      // Update rain streaks
+      // Update global camera-centered rain streaks
       rainUniforms.uTime.value = elapsedTime;
       rainUniforms.uRainIntensity.value = curRain;
       rainUniforms.uWindStrength.value = curWind;
+      rainUniforms.uCameraPos.value.copy(cameraPos);
       rainMesh.visible = qualityEnabled && curRain > 0.02;
 
       // Update low drifting valley mist wisps facing camera horizontally

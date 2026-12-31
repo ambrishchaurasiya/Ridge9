@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import { attachWetWoodShader } from '../shaders/wetWoodShader';
-import type { ColliderBox } from './tower';
+import { COMPOUND_LAYOUT, type ShelterBox, type SpatialColliderGrid } from './colliders';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
-import { getTerrainHeight } from './terrain';
+import { getTerrainHeight, sampleFootprint } from './terrain';
+import type { ColliderBox } from './tower';
 
 export interface CompoundBundle {
   group: THREE.Group;
   colliders: ColliderBox[];
   occluders: THREE.Object3D[];
+  roofShelters: ShelterBox[];
   campfireWorldPos: THREE.Vector3;
   isCampfireLit: () => boolean;
   setCampfireLit: (lit: boolean) => void;
@@ -17,29 +19,98 @@ export interface CompoundBundle {
 }
 
 /**
- * Rich Lookout Ground Compound (~100m walkable radius around Ridge 9 base):
- * - Generator / fuel shed with pulsing status light & fuel drums
- * - Interactive stone campfire pit (toggleable [E] with embers, smoke & PointLight)
- * - Vintage forest-service 4x4 pickup truck (classic boxy silhouette, unlit headlights)
- * - Wooden outhouse / storage shed + stacked firewood & supply crates
- * - Trailhead signpost & short dirt-path overlook bench facing the lake
+ * Helper: gabled overhanging roof with fascia boards & rafters for authentic forestry buildings.
  */
-export function createGroundCompound(textures: ProceduralTextureLibrary): CompoundBundle {
+function addGabledRoof(
+  parent: THREE.Object3D,
+  width: number,
+  depth: number,
+  eaveY: number,
+  peakRise: number,
+  overhang: number,
+  roofMat: THREE.Material,
+  trimMat: THREE.Material,
+): void {
+  const halfSpan = depth * 0.5 + overhang;
+  const pitch = Math.atan2(peakRise, depth * 0.5);
+  const slopeLen = Math.hypot(halfSpan, halfSpan * Math.tan(pitch));
+  const fullW = width + overhang * 2;
+  const midDrop = (halfSpan * 0.5) * Math.tan(pitch);
+  const peakY = eaveY + peakRise;
+
+  for (const side of [-1, 1]) {
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(fullW, 0.14, slopeLen), roofMat);
+    panel.position.set(0, peakY - midDrop + 0.06, side * (halfSpan * 0.5));
+    panel.rotation.x = side * pitch;
+    panel.castShadow = true;
+    panel.receiveShadow = true;
+    parent.add(panel);
+
+    // Fascia board along eave
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(fullW + 0.04, 0.18, 0.07), trimMat);
+    fascia.position.set(0, peakY - halfSpan * Math.tan(pitch) - 0.02, side * (halfSpan - 0.02));
+    parent.add(fascia);
+
+    // Exposed rafter tails beneath overhang
+    const rCount = Math.max(3, Math.floor(fullW / 0.85));
+    for (let r = 0; r <= rCount; r++) {
+      const rx = -fullW * 0.45 + (r / rCount) * (fullW * 0.9);
+      const rafter = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.11, slopeLen - 0.08), trimMat);
+      rafter.position.set(rx, peakY - midDrop - 0.05, side * (halfSpan * 0.5));
+      rafter.rotation.x = side * pitch;
+      parent.add(rafter);
+    }
+  }
+
+  // Ridge cap beam
+  const ridge = new THREE.Mesh(new THREE.BoxGeometry(fullW + 0.08, 0.16, 0.22), trimMat);
+  ridge.position.set(0, peakY + 0.10, 0);
+  parent.add(ridge);
+
+  // Triangular gable end wall infill
+  const gShape = new THREE.Shape();
+  gShape.moveTo(-depth * 0.5, 0);
+  gShape.lineTo(depth * 0.5, 0);
+  gShape.lineTo(0, peakRise);
+  gShape.closePath();
+  const gGeo = new THREE.ExtrudeGeometry(gShape, { depth: width - 0.04, bevelEnabled: false });
+  gGeo.rotateY(Math.PI / 2);
+  const gable = new THREE.Mesh(gGeo, trimMat);
+  gable.position.set(-width * 0.5 + 0.02, eaveY, 0);
+  gable.castShadow = true;
+  gable.receiveShadow = true;
+  parent.add(gable);
+}
+
+/**
+ * Rich Lookout Ground Compound with wider breathing room around Ridge 9:
+ * - Architecturally detailed Generator / Fuel Shed (gabled metal roof, rafters, recessed door, vents, sconce)
+ * - Architecturally detailed Outhouse / Tool Shed (pitched cedar roof, trim, crescent/framed door, vent pipe)
+ * - Interactive stone campfire pit (deeply seated stones past minY - 0.8m!)
+ * - Stacked firewood with slanted split logs, supply crate, trailhead signpost, overlook bench
+ * - Note: Drivable Vintage Forestry 4x4 Jeep lives in src/world/vehicle.ts!
+ */
+export function createGroundCompound(
+  textures: ProceduralTextureLibrary,
+  colliderGrid?: SpatialColliderGrid,
+): CompoundBundle {
   const group = new THREE.Group();
   group.name = 'Ridge9GroundCompound';
 
   const colliders: ColliderBox[] = [];
   const occluders: THREE.Object3D[] = [];
+  const roofShelters: ShelterBox[] = [];
 
-  const registerBoxCollider = (x: number, z: number, halfW: number, halfD: number) => {
+  const registerBox = (x: number, z: number, halfW: number, halfD: number) => {
     colliders.push({ minX: x - halfW, maxX: x + halfW, minZ: z - halfD, maxZ: z + halfD });
+    colliderGrid?.addBox(x - halfW, x + halfW, z - halfD, z + halfD);
   };
 
   const woodMat = new THREE.MeshStandardMaterial({
     map: textures.sidingWood.map,
     roughnessMap: textures.sidingWood.roughnessMap,
     normalMap: textures.sidingWood.normalMap,
-    normalScale: new THREE.Vector2(0.7, 0.7),
+    normalScale: new THREE.Vector2(0.75, 0.75),
     roughness: 1.0,
     metalness: 0.02,
   });
@@ -47,135 +118,225 @@ export function createGroundCompound(textures: ProceduralTextureLibrary): Compou
     map: textures.deckWood.map,
     roughnessMap: textures.deckWood.roughnessMap,
     normalMap: textures.deckWood.normalMap,
-    normalScale: new THREE.Vector2(0.7, 0.7),
+    normalScale: new THREE.Vector2(0.75, 0.75),
     roughness: 1.0,
     metalness: 0.02,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: 0x5c422c,
+    roughnessMap: textures.sidingWood.roughnessMap,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  const shingleMat = new THREE.MeshStandardMaterial({
+    map: textures.shingleRoof.map,
+    roughnessMap: textures.shingleRoof.roughnessMap,
+    normalMap: textures.shingleRoof.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughness: 1.0,
+    metalness: 0.05,
   });
   const metalMat = new THREE.MeshStandardMaterial({
     map: textures.galvanizedMetal.map,
     roughnessMap: textures.galvanizedMetal.roughnessMap,
     normalMap: textures.galvanizedMetal.normalMap,
-    normalScale: new THREE.Vector2(0.5, 0.5),
+    normalScale: new THREE.Vector2(0.65, 0.65),
     roughness: 0.85,
-    metalness: 0.35,
+    metalness: 0.36,
   });
   const darkMetalMat = new THREE.MeshStandardMaterial({
-    color: 0x32373b,
+    color: 0x33393d,
     roughness: 0.62,
-    metalness: 0.58,
+    metalness: 0.56,
   });
-  const rubberMat = new THREE.MeshStandardMaterial({
-    color: 0x1e2022,
-    roughness: 0.92,
-    metalness: 0.05,
+  const darkInteriorMat = new THREE.MeshStandardMaterial({
+    color: 0x161412,
+    roughness: 1.0,
+    metalness: 0.0,
   });
   const stoneMat = new THREE.MeshStandardMaterial({
     map: textures.weatheredConcrete.map,
     roughnessMap: textures.weatheredConcrete.roughnessMap,
+    normalMap: textures.weatheredConcrete.normalMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
     roughness: 0.96,
     metalness: 0.02,
   });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xc29e52,
+    roughness: 0.36,
+    metalness: 0.82,
+  });
 
-  const wetWood = attachWetWoodShader([woodMat, plankMat], 'ridge9-compound-wet-v1');
-
-  const ground = (x: number, z: number) => getTerrainHeight(x, z);
+  const wetWood = attachWetWoodShader([woodMat, plankMat, trimMat], 'ridge9-compound-wet-v2');
 
   // ---------------------------------------------------------------------------
-  // 1. Generator / Fuel Shed (-14.5, -3.5)
+  // 1. Detailed Generator / Fuel Shed (-19.5, -4.5)
   // ---------------------------------------------------------------------------
-  const genX = -14.5;
-  const genZ = -3.5;
-  const genY = ground(genX, genZ);
+  const gs = COMPOUND_LAYOUT.generatorShed;
+  const genFp = sampleFootprint(gs.x, gs.z, gs.halfW, gs.halfD, gs.rotY);
   const genGroup = new THREE.Group();
-  genGroup.position.set(genX, genY, genZ);
+  genGroup.name = 'GeneratorShed';
+  genGroup.position.set(gs.x, genFp.centerY, gs.z);
+  genGroup.rotation.y = gs.rotY;
 
-  const genPad = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.2, 4.6), stoneMat);
-  genPad.position.y = -0.35;
+  // Deep concrete plinth extending past minY - 0.9m (zero floating downhill corner!)
+  const genPadBottomLocal = genFp.minY - genFp.centerY - 0.95;
+  const genPadTopLocal = 0.24;
+  const genPadH = genPadTopLocal - genPadBottomLocal;
+  const genPad = new THREE.Mesh(new THREE.BoxGeometry(5.6, genPadH, 4.4), stoneMat);
+  genPad.position.y = genPadBottomLocal + genPadH * 0.5;
   genPad.receiveShadow = true;
+  genPad.castShadow = true;
   genGroup.add(genPad);
 
-  const genWalls = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.7, 3.4), metalMat);
-  genWalls.position.y = 1.55;
+  const genWalls = new THREE.Mesh(new THREE.BoxGeometry(4.6, 2.75, 3.6), metalMat);
+  genWalls.position.y = genPadTopLocal + 1.375;
   genWalls.castShadow = true;
   genWalls.receiveShadow = true;
   genGroup.add(genWalls);
   occluders.push(genWalls);
 
-  const genRoof = new THREE.Mesh(new THREE.BoxGeometry(5.0, 0.22, 4.0), darkMetalMat);
-  genRoof.position.set(0, 3.0, 0);
-  genRoof.rotation.z = 0.08;
-  genRoof.castShadow = true;
-  genGroup.add(genRoof);
+  // Corner timber/steel trim boards
+  for (const cx of [-2.3, 2.3]) {
+    for (const cz of [-1.8, 1.8]) {
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.8, 0.16), darkMetalMat);
+      trim.position.set(cx, genPadTopLocal + 1.4, cz);
+      genGroup.add(trim);
+    }
+  }
 
-  // Fuel drums stacked beside shed
-  const drumMat = new THREE.MeshStandardMaterial({ color: 0x8f3428, roughness: 0.65, metalness: 0.32 });
-  for (const [dx, dz] of [[2.8, -0.7], [2.85, 0.25], [2.1, 1.45]]) {
-    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.92, 12), drumMat);
-    drum.position.set(dx, 0.62, dz);
+  // Gabled corrugated metal roof with overhang & exposed rafters
+  addGabledRoof(genGroup, 4.6, 3.6, genPadTopLocal + 2.75, 0.85, 0.52, darkMetalMat, trimMat);
+
+  // Recessed double steel door on East (+X) side facing tower
+  const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.18, 1.56), darkMetalMat);
+  doorFrame.position.set(2.31, genPadTopLocal + 1.09, 0);
+  genGroup.add(doorFrame);
+  const doorRecess = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.02, 1.38), darkInteriorMat);
+  doorRecess.position.set(2.29, genPadTopLocal + 1.01, 0);
+  genGroup.add(doorRecess);
+  const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.98, 1.32), new THREE.MeshStandardMaterial({ color: 0x4f5e53, roughness: 0.7, metalness: 0.4 }));
+  doorPanel.position.set(2.33, genPadTopLocal + 0.99, 0);
+  genGroup.add(doorPanel);
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.18, 0.06), brassMat);
+  handle.position.set(2.39, genPadTopLocal + 1.0, 0.45);
+  genGroup.add(handle);
+
+  // Small framed concrete doorstep
+  const genStep = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.16, 1.65), stoneMat);
+  genStep.position.set(2.75, genPadTopLocal - 0.08, 0);
+  genStep.receiveShadow = true;
+  genGroup.add(genStep);
+
+  // Framed louvered vent window on South (+Z) wall
+  const ventFrame = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.72, 0.14), darkMetalMat);
+  ventFrame.position.set(0, genPadTopLocal + 1.75, 1.81);
+  genGroup.add(ventFrame);
+  for (let lv = 0; lv < 4; lv++) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.07, 0.12), trimMat);
+    slat.position.set(0, genPadTopLocal + 1.52 + lv * 0.14, 1.84);
+    slat.rotation.x = 0.42;
+    genGroup.add(slat);
+  }
+
+  // Exterior exhaust pipe rising cleanly past roof overhang
+  const exPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 4.1, 10), darkMetalMat);
+  exPipe.position.set(-1.35, genPadTopLocal + 2.05, 1.35);
+  exPipe.castShadow = true;
+  genGroup.add(exPipe);
+  const exCap = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.16, 10), darkMetalMat);
+  exCap.position.set(-1.35, genPadTopLocal + 4.16, 1.35);
+  genGroup.add(exCap);
+
+  // Red fuel drums seated firmly on concrete pad
+  const drumMat = new THREE.MeshStandardMaterial({ color: 0x8f3428, roughness: 0.62, metalness: 0.34 });
+  for (const [dx, dz] of [[2.35, -1.45], [1.65, -2.18]]) {
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.30, 0.88, 12), drumMat);
+    drum.position.set(dx, genPadTopLocal + 0.44, dz);
     drum.castShadow = true;
     drum.receiveShadow = true;
     genGroup.add(drum);
   }
 
-  // Pulsing status light above shed door
+  // Exterior warm sconce + pulsing green status LED above doorway
   const genLedMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 1.85, 0.62) });
-  const genLed = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), genLedMat);
-  genLed.position.set(2.26, 2.25, 0.0);
+  const genLed = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), genLedMat);
+  genLed.position.set(2.38, genPadTopLocal + 2.28, -0.58);
   genGroup.add(genLed);
-  const genLight = new THREE.PointLight(0x52eb80, 2.6, 8.5, 2.0);
-  genLight.position.set(2.45, 2.25, 0.0);
+  const sconceShade = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.14, 10), darkMetalMat);
+  sconceShade.position.set(2.50, genPadTopLocal + 2.38, 0.0);
+  genGroup.add(sconceShade);
+  const genLight = new THREE.PointLight(0xffb86a, 2.2, 7.5, 2.1);
+  genLight.position.set(2.62, genPadTopLocal + 2.18, 0.0);
   genGroup.add(genLight);
 
   group.add(genGroup);
-  registerBoxCollider(genX, genZ, 2.35, 1.85);
+  registerBox(gs.x, gs.z, 2.65, 2.15);
+  roofShelters.push({
+    minX: gs.x - 2.9,
+    maxX: gs.x + 2.9,
+    minY: genFp.centerY - 0.5,
+    maxY: genFp.centerY + 4.1,
+    minZ: gs.z - 2.5,
+    maxZ: gs.z + 2.5,
+  });
 
   // ---------------------------------------------------------------------------
-  // 2. Interactive Stone Campfire Pit (9.5, 16.5) near stair base
+  // 2. Interactive Stone Campfire Pit (deeply seated granite stones!)
   // ---------------------------------------------------------------------------
-  const fireX = 9.5;
-  const fireZ = 16.5;
-  const fireY = ground(fireX, fireZ);
-  const campfireWorldPos = new THREE.Vector3(fireX, fireY + 0.6, fireZ);
+  const fc = COMPOUND_LAYOUT.campfire;
+  const fireFp = sampleFootprint(fc.x, fc.z, fc.radius, fc.radius);
+  const fireY = fireFp.centerY;
+  const campfireWorldPos = new THREE.Vector3(fc.x, fireY + 0.6, fc.z);
   const fireGroup = new THREE.Group();
-  fireGroup.position.set(fireX, fireY, fireZ);
+  fireGroup.name = 'CampfirePit';
+  fireGroup.position.set(fc.x, fireY, fc.z);
 
-  // Ring of granite rocks
-  for (let i = 0; i < 10; i++) {
-    const a = (i / 10) * Math.PI * 2;
-    const r = 1.05 + (i % 2) * 0.1;
-    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28 + (i % 3) * 0.05, 0), stoneMat);
-    rock.position.set(Math.cos(a) * r, 0.14, Math.sin(a) * r);
-    rock.scale.set(1.15, 0.72, 1.0);
+  // Embedded crushed-ash/gravel pit base extending past minY - 0.85m
+  const ashBaseBottom = fireFp.minY - fireY - 0.85;
+  const ashTop = 0.08;
+  const ashH = ashTop - ashBaseBottom;
+  const ash = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.05, 1.25, ashH, 14),
+    new THREE.MeshStandardMaterial({ color: 0x262220, roughness: 1.0 }),
+  );
+  ash.position.y = ashBaseBottom + ashH * 0.5;
+  ash.receiveShadow = true;
+  fireGroup.add(ash);
+
+  // Ring of thick granite stones sunk firmly below terrain
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const r = 1.08 + (i % 2) * 0.08;
+    const sx = Math.cos(a) * r;
+    const sz = Math.sin(a) * r;
+    const localGroundY = getTerrainHeight(fc.x + sx, fc.z + sz) - fireY;
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32 + (i % 3) * 0.05, 0), stoneMat);
+    rock.position.set(sx, localGroundY + 0.08, sz);
+    rock.scale.set(1.15, 1.05, 1.0);
     rock.castShadow = true;
     rock.receiveShadow = true;
     fireGroup.add(rock);
   }
-  const ash = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.88, 0.96, 0.09, 12),
-    new THREE.MeshStandardMaterial({ color: 0x262220, roughness: 1.0 }),
-  );
-  ash.position.y = 0.04;
-  ash.receiveShadow = true;
-  fireGroup.add(ash);
 
   // Crossed charred firewood logs
   const logMat = new THREE.MeshStandardMaterial({ color: 0x2b1e16, roughness: 0.98 });
-  for (let i = 0; i < 3; i++) {
-    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.15, 6), logMat);
-    log.position.y = 0.18;
-    log.rotation.z = Math.PI * 0.42;
-    log.rotation.y = (i / 3) * Math.PI;
+  for (let i = 0; i < 4; i++) {
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 1.15, 7), logMat);
+    log.position.y = 0.22;
+    log.rotation.z = Math.PI * 0.36;
+    log.rotation.y = (i / 4) * Math.PI * 2;
     fireGroup.add(log);
   }
 
-  // Toggleable flame cone + point light + smoke puffs + ember sparks
   const flameMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.95, 0.22) });
   const flameMesh = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.85, 7), flameMat);
-  flameMesh.position.y = 0.45;
+  flameMesh.position.y = 0.52;
   fireGroup.add(flameMesh);
 
-  const fireLight = new THREE.PointLight(0xff7b28, 11.0, 22, 1.75);
-  fireLight.position.y = 0.95;
+  const fireLight = new THREE.PointLight(0xff7b28, 12.0, 22, 1.75);
+  fireLight.position.y = 1.05;
   fireGroup.add(fireLight);
 
   const fireSmoke: THREE.Mesh[] = [];
@@ -189,15 +350,21 @@ export function createGroundCompound(textures: ProceduralTextureLibrary): Compou
     fireSmoke.push(puff);
   }
 
-  // Log seating bench beside campfire
-  const campBench = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.42, 0.42), plankMat);
-  campBench.position.set(0.2, 0.22, 2.35);
+  // Split-log bench beside campfire (embedded deep!)
+  const benchLocalG = getTerrainHeight(fc.x + 0.2, fc.z + 2.45) - fireY;
+  const campBench = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.14, 0.42), plankMat);
+  campBench.position.set(0.2, benchLocalG + 0.42, 2.45);
   campBench.castShadow = true;
   campBench.receiveShadow = true;
   fireGroup.add(campBench);
+  for (const bx of [-0.72, 1.12]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1.15, 8), logMat);
+    leg.position.set(bx, benchLocalG - 0.18, 2.45);
+    fireGroup.add(leg);
+  }
 
   group.add(fireGroup);
-  registerBoxCollider(fireX, fireZ, 1.1, 1.1);
+  colliderGrid?.addCircle(fc.x, fc.z, 1.35);
 
   let fireLit = true;
   const setCampfireLit = (lit: boolean) => {
@@ -209,153 +376,118 @@ export function createGroundCompound(textures: ProceduralTextureLibrary): Compou
   setCampfireLit(true);
 
   // ---------------------------------------------------------------------------
-  // 3. Vintage Forest-Service 4x4 Pickup Truck (-10.5, 19.0)
+  // 3. Detailed Outhouse / Tool Shed (20.5, 6.0)
   // ---------------------------------------------------------------------------
-  const truckX = -10.5;
-  const truckZ = 19.0;
-  const truckY = ground(truckX, truckZ);
-  const truck = new THREE.Group();
-  truck.position.set(truckX, truckY, truckZ);
-  truck.rotation.y = 0.28;
-
-  const paintMat = new THREE.MeshStandardMaterial({ color: 0x5b7553, roughness: 0.52, metalness: 0.28 });
-  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xc2c8cc, roughness: 0.34, metalness: 0.78 });
-  const cabGlassMat = new THREE.MeshStandardMaterial({ color: 0x1b2630, roughness: 0.16, metalness: 0.55 });
-  const unlitHeadMat = new THREE.MeshStandardMaterial({ color: 0x52575a, roughness: 0.45, metalness: 0.2 });
-
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.55, 5.1), darkMetalMat);
-  chassis.position.y = 0.68;
-  chassis.castShadow = true;
-  truck.add(chassis);
-
-  // Engine hood
-  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.72, 1.65), paintMat);
-  hood.position.set(0, 1.16, 1.62);
-  hood.castShadow = true;
-  hood.receiveShadow = true;
-  truck.add(hood);
-  occluders.push(hood);
-
-  // Cab lower & upper roof
-  const cab = new THREE.Mesh(new THREE.BoxGeometry(2.02, 1.48, 1.65), paintMat);
-  cab.position.set(0, 1.56, 0.12);
-  cab.castShadow = true;
-  cab.receiveShadow = true;
-  truck.add(cab);
-  occluders.push(cab);
-
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.58, 0.08), cabGlassMat);
-  windshield.position.set(0, 1.88, 0.94);
-  truck.add(windshield);
-  const sideWin = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.52, 1.18), cabGlassMat);
-  sideWin.position.set(0, 1.88, 0.12);
-  truck.add(sideWin);
-
-  // Rear pickup bed walls
-  const bedFloor = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.16, 1.95), darkMetalMat);
-  bedFloor.position.set(0, 1.0, -1.62);
-  truck.add(bedFloor);
-  for (const sx of [-0.94, 0.94]) {
-    const side = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.56, 2.0), paintMat);
-    side.position.set(sx, 1.24, -1.62);
-    side.castShadow = true;
-    truck.add(side);
-  }
-  const tailgate = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.56, 0.12), paintMat);
-  tailgate.position.set(0, 1.24, -2.58);
-  truck.add(tailgate);
-
-  // Roof lightbar (off)
-  const rack = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.08, 0.16), chromeMat);
-  rack.position.set(0, 2.34, 0.2);
-  truck.add(rack);
-
-  // Bumpers + unlit classic round headlights
-  for (const bz of [-2.68, 2.58]) {
-    const bumper = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.24, 0.2), chromeMat);
-    bumper.position.set(0, 0.72, bz);
-    truck.add(bumper);
-  }
-  for (const hx of [-0.68, 0.68]) {
-    const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.08, 12), unlitHeadMat);
-    lamp.rotation.x = Math.PI / 2;
-    lamp.position.set(hx, 1.18, 2.48);
-    truck.add(lamp);
-  }
-
-  // 4 rugged tires
-  const wheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.34, 14);
-  wheelGeo.rotateZ(Math.PI / 2);
-  for (const [wx, wz] of [[-1.02, 1.62], [1.02, 1.62], [-1.02, -1.55], [1.02, -1.55]]) {
-    const w = new THREE.Mesh(wheelGeo, rubberMat);
-    w.position.set(wx, 0.46, wz);
-    w.castShadow = true;
-    truck.add(w);
-  }
-
-  group.add(truck);
-  registerBoxCollider(truckX, truckZ, 1.4, 2.75);
-
-  // ---------------------------------------------------------------------------
-  // 4. Outhouse / Tool Shed (16.0, 5.0)
-  // ---------------------------------------------------------------------------
-  const outX = 16.0;
-  const outZ = 5.0;
-  const outY = ground(outX, outZ);
+  const oh = COMPOUND_LAYOUT.outhouse;
+  const ohFp = sampleFootprint(oh.x, oh.z, oh.halfW, oh.halfD, oh.rotY);
   const outhouse = new THREE.Group();
-  outhouse.position.set(outX, outY, outZ);
-  outhouse.rotation.y = -0.32;
+  outhouse.name = 'Outhouse';
+  outhouse.position.set(oh.x, ohFp.centerY, oh.z);
+  outhouse.rotation.y = oh.rotY;
 
-  const ohBody = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.55, 1.7), woodMat);
-  ohBody.position.y = 1.28;
+  const ohPadBottom = ohFp.minY - ohFp.centerY - 0.85;
+  const ohPadTop = 0.14;
+  const ohPadH = ohPadTop - ohPadBottom;
+  const ohBase = new THREE.Mesh(new THREE.BoxGeometry(2.0, ohPadH, 2.0), stoneMat);
+  ohBase.position.y = ohPadBottom + ohPadH * 0.5;
+  ohBase.receiveShadow = true;
+  outhouse.add(ohBase);
+
+  const ohBody = new THREE.Mesh(new THREE.BoxGeometry(1.65, 2.45, 1.65), woodMat);
+  ohBody.position.y = ohPadTop + 1.225;
   ohBody.castShadow = true;
   ohBody.receiveShadow = true;
   outhouse.add(ohBody);
   occluders.push(ohBody);
 
-  const ohRoof = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.18, 2.2), darkMetalMat);
-  ohRoof.position.y = 2.66;
-  ohRoof.rotation.x = 0.14;
-  ohRoof.castShadow = true;
-  outhouse.add(ohRoof);
+  for (const cx of [-0.82, 0.82]) {
+    for (const cz of [-0.82, 0.82]) {
+      const ct = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.48, 0.11), trimMat);
+      ct.position.set(cx, ohPadTop + 1.24, cz);
+      outhouse.add(ct);
+    }
+  }
+
+  addGabledRoof(outhouse, 1.65, 1.65, ohPadTop + 2.45, 0.62, 0.34, shingleMat, trimMat);
+
+  // Recessed wooden door with dark backing + brass handle + wooden step (separated Z to prevent z-fighting!)
+  const ohDoorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.94, 1.98, 0.08), trimMat);
+  ohDoorFrame.position.set(0, ohPadTop + 0.99, 0.825);
+  outhouse.add(ohDoorFrame);
+  const ohDoor = new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.84, 0.06), plankMat);
+  ohDoor.position.set(0, ohPadTop + 0.92, 0.865);
+  outhouse.add(ohDoor);
+  const ohKnob = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), brassMat);
+  ohKnob.position.set(0.26, ohPadTop + 0.92, 0.915);
+  outhouse.add(ohKnob);
+  const ohVent = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 3.25, 8), darkMetalMat);
+  ohVent.position.set(-0.52, ohPadTop + 1.62, -0.52);
+  outhouse.add(ohVent);
+  const ohStep = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.18, 0.55), plankMat);
+  ohStep.position.set(0, ohPadTop - 0.05, 1.12);
+  outhouse.add(ohStep);
 
   group.add(outhouse);
-  registerBoxCollider(outX, outZ, 1.0, 1.0);
+  registerBox(oh.x, oh.z, 1.1, 1.1);
+  roofShelters.push({
+    minX: oh.x - 1.35,
+    maxX: oh.x + 1.35,
+    minY: ohFp.centerY - 0.5,
+    maxY: ohFp.centerY + 3.4,
+    minZ: oh.z - 1.35,
+    maxZ: oh.z + 1.35,
+  });
 
   // ---------------------------------------------------------------------------
-  // 5. Stacked Firewood & Crates near Stair Base
+  // 4. Stacked Split Firewood Rack & Supply Crate (buried past minY - 0.8m!)
   // ---------------------------------------------------------------------------
-  const fwX = 5.2;
-  const fwZ = 10.6;
-  const fwY = ground(fwX, fwZ);
-  const fwStack = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.95, 0.85), woodMat);
-  fwStack.position.set(fwX, fwY + 0.45, fwZ);
-  fwStack.castShadow = true;
-  fwStack.receiveShadow = true;
-  group.add(fwStack);
-  registerBoxCollider(fwX, fwZ, 1.25, 0.5);
+  const fw = COMPOUND_LAYOUT.woodpile;
+  const fwFp = sampleFootprint(fw.x, fw.z, fw.halfW, fw.halfD);
+  const fwGroup = new THREE.Group();
+  fwGroup.position.set(fw.x, fwFp.centerY, fw.z);
+  const fwBaseBot = fwFp.minY - fwFp.centerY - 0.8;
+  for (const fx of [-1.25, 1.25]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.25 - fwBaseBot, 0.12), trimMat);
+    post.position.set(fx, (1.25 + fwBaseBot) * 0.5, 0);
+    post.castShadow = true;
+    fwGroup.add(post);
+  }
+  // Stacked split logs row by row instead of a flat box
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 7; col++) {
+      const lx = -1.05 + col * 0.35 + (row % 2) * 0.06;
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.82, 7), row % 2 === 0 ? woodMat : plankMat);
+      log.rotation.x = Math.PI / 2;
+      log.position.set(lx, 0.14 + row * 0.21, 0);
+      log.castShadow = true;
+      log.receiveShadow = true;
+      fwGroup.add(log);
+    }
+  }
+  group.add(fwGroup);
+  registerBox(fw.x, fw.z, 1.4, 0.55);
 
-  const crateX = -5.6;
-  const crateZ = 8.4;
-  const crateY = ground(crateX, crateZ);
-  const crate = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.95, 1.3), plankMat);
-  crate.position.set(crateX, crateY + 0.45, crateZ);
+  const cr = COMPOUND_LAYOUT.crate;
+  const crFp = sampleFootprint(cr.x, cr.z, cr.halfW, cr.halfD);
+  const crBot = crFp.minY - crFp.centerY - 0.8;
+  const crateH = 0.95 - crBot;
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(1.3, crateH, 1.3), plankMat);
+  crate.position.set(cr.x, crFp.centerY + crBot + crateH * 0.5, cr.z);
   crate.castShadow = true;
   crate.receiveShadow = true;
   group.add(crate);
-  registerBoxCollider(crateX, crateZ, 0.72, 0.72);
+  registerBox(cr.x, cr.z, 0.72, 0.72);
 
   // ---------------------------------------------------------------------------
-  // 6. Trailhead Signpost (4.5, 17.5)
+  // 5. Trailhead Signpost (buried deep past terrain!)
   // ---------------------------------------------------------------------------
-  const signX = 4.5;
-  const signZ = 17.5;
-  const signY = ground(signX, signZ);
+  const sg = COMPOUND_LAYOUT.sign;
+  const signY = getTerrainHeight(sg.x, sg.z);
   const signGroup = new THREE.Group();
-  signGroup.position.set(signX, signY, signZ);
+  signGroup.position.set(sg.x, signY, sg.z);
 
-  const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.25, 0.14), woodMat);
-  post.position.y = 1.08;
+  const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.1, 0.14), woodMat);
+  post.position.y = 0.65;
   post.castShadow = true;
   signGroup.add(post);
 
@@ -385,16 +517,16 @@ export function createGroundCompound(textures: ProceduralTextureLibrary): Compou
   signBoard.castShadow = true;
   signGroup.add(signBoard);
   group.add(signGroup);
+  colliderGrid?.addCircle(sg.x, sg.z, 0.28);
 
   // ---------------------------------------------------------------------------
-  // 7. Short Scenic Overlook Bench facing North across Lake (-23.5, -16.5)
+  // 6. Scenic Overlook Bench facing North across Lake (-26.5, -18.5)
   // ---------------------------------------------------------------------------
-  const benchX = -23.5;
-  const benchZ = -16.5;
-  const benchY = ground(benchX, benchZ);
+  const bn = COMPOUND_LAYOUT.overlookBench;
+  const bnFp = sampleFootprint(bn.x, bn.z, bn.halfW, bn.halfD, bn.rotY);
   const benchGroup = new THREE.Group();
-  benchGroup.position.set(benchX, benchY, benchZ);
-  benchGroup.rotation.y = 0.45;
+  benchGroup.position.set(bn.x, bnFp.centerY, bn.z);
+  benchGroup.rotation.y = bn.rotY;
 
   const benchSeat = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 0.55), plankMat);
   benchSeat.position.y = 0.48;
@@ -405,32 +537,22 @@ export function createGroundCompound(textures: ProceduralTextureLibrary): Compou
   benchBack.position.set(0, 0.86, 0.24);
   benchBack.rotation.x = -0.15;
   benchGroup.add(benchBack);
+  const bnBot = bnFp.minY - bnFp.centerY - 0.85;
   for (const bx of [-0.85, 0.85]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.52, 0.52), woodMat);
-    leg.position.set(bx, 0.26, 0);
+    const legH = 0.48 - bnBot;
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, legH, 0.52), woodMat);
+    leg.position.set(bx, bnBot + legH * 0.5, 0);
+    leg.castShadow = true;
     benchGroup.add(leg);
   }
   group.add(benchGroup);
-
-  // Subtle dirt footpath stepping stones leading from stair base to campfire & overlook bench
-  const stepStoneGeo = new THREE.CylinderGeometry(0.45, 0.55, 0.08, 7);
-  const pathPts: Array<[number, number]> = [
-    [-2.35, 15.0], [-0.5, 16.0], [2.0, 16.5], [5.8, 16.5], [7.8, 16.5],
-    [-4.8, 15.8], [-7.5, 16.8],
-    [-16.5, -8.0], [-19.0, -11.5], [-21.4, -14.2],
-  ];
-  for (const [px, pz] of pathPts) {
-    const py = ground(px, pz);
-    const st = new THREE.Mesh(stepStoneGeo, stoneMat);
-    st.position.set(px, py + 0.02, pz);
-    st.receiveShadow = true;
-    group.add(st);
-  }
+  registerBox(bn.x, bn.z, 1.15, 0.65);
 
   return {
     group,
     colliders,
     occluders,
+    roofShelters,
     campfireWorldPos,
     isCampfireLit: () => fireLit,
     setCampfireLit,
@@ -443,7 +565,7 @@ export function createGroundCompound(textures: ProceduralTextureLibrary): Compou
 
       const pulse = Math.sin(elapsedTime * 3.0) * 0.5 + 0.5;
       genLedMat.color.setRGB(0.2 + pulse * 0.25, 1.15 + pulse * 0.75, 0.45);
-      genLight.intensity = isNight ? 2.4 + pulse * 0.9 : 0.8;
+      genLight.intensity = isNight ? 2.6 + pulse * 0.5 : 0.6;
 
       if (fireLit) {
         const flick = 0.88 + Math.sin(elapsedTime * 11.5) * 0.14 + Math.cos(elapsedTime * 17.3) * 0.08;

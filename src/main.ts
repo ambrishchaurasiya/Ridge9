@@ -36,20 +36,25 @@ import { createRadioOverlay } from './ui/radioOverlay';
 import { createSectorMap } from './ui/sectorMap';
 import { createSettingsOverlay } from './ui/settingsOverlay';
 import { createGroundCompound } from './world/compound';
-import { TOWER_DECK_Y, TOWER_POS } from './world/constants';
+import { COMPOUND_LAYOUT, SpatialColliderGrid, type ShelterBox } from './world/colliders';
+import { TOWER_DECK_Y, TOWER_POS, getCompassCardinal, getSectorFromWorldXZ } from './world/constants';
+import { createGroundCover } from './world/groundCover';
 import { createLake } from './world/lake';
 import { createLandmarks } from './world/landmarks';
 import { createProceduralTextureLibrary } from './world/proceduralTextures';
 import { createSkyDome } from './world/sky';
-import { createTerrainMesh } from './world/terrain';
+import { createTerrainMesh, getTerrainHeight } from './world/terrain';
 import { createLookoutTower, type CabinInteractableId } from './world/tower';
 import { createForestAndRocks } from './world/trees';
+import { createForestryJeep, type VehicleState } from './world/vehicle';
 import { createWeatherSystem } from './world/weather';
 
 type GamePhase = 'menu' | 'playing' | 'paused' | 'summary' | 'failed';
+type WorldInteractableId = CabinInteractableId | 'jeep';
 
 export interface Ridge9DebugHandle {
   setPose: (x: number, z: number, headingDeg: number, pitchDeg: number) => void;
+  setGroundPose: (x: number, z: number, headingDeg: number, pitchDeg: number) => void;
   setFullPose: (x: number, footY: number, z: number, headingDeg: number, pitchDeg: number, crouching?: boolean) => void;
   setDoorOpen: (open: boolean) => void;
   setCampfireLit: (lit: boolean) => void;
@@ -66,6 +71,12 @@ export interface Ridge9DebugHandle {
   jumpToClock: (minutes: number) => void;
   openOverlay: (type: 'radio' | 'map' | 'pause' | 'none') => void;
   triggerFail: (reason?: string) => void;
+  setJeepPose: (x: number, z: number, headingRad: number, headlightsOn?: boolean) => void;
+  enterJeep: (enter: boolean) => void;
+  setJeepCam: (mode: 'cab' | 'chase') => void;
+  getJeepState: () => VehicleState & { inVehicle: boolean };
+  getColliderStats: () => { circles: number; boxes: number };
+  getAudioEvents: () => { footsteps: number; landings: number; lastGait: string; lastImpact: number; stepTimes: number[] };
   getTelemetry: () => ReturnType<PlayerController['getTelemetry']>;
   getGameState: () => {
     phase: GamePhase;
@@ -76,6 +87,7 @@ export interface Ridge9DebugHandle {
     simTime: number;
     doorOpen: boolean;
     campfireLit: boolean;
+    inVehicle: boolean;
     summary: ReturnType<AnomalyManager['getSummary']>;
   };
   getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number; mood: string };
@@ -155,23 +167,45 @@ function bootstrap(): void {
   const lake = createLake(lighting.sunDirection, lighting.fog.color, lighting.fog.density);
   scene.add(lake.mesh);
 
-  const forest = createForestAndRocks(textures);
+  const colliderGrid = new SpatialColliderGrid();
+
+  const forest = createForestAndRocks(textures, colliderGrid);
   scene.add(forest.group);
 
-  const landmarks = createLandmarks(textures);
+  const landmarks = createLandmarks(textures, colliderGrid);
   scene.add(landmarks.group);
 
   const tower = createLookoutTower(textures);
   scene.add(tower.group);
 
-  const compound = createGroundCompound(textures);
+  const compound = createGroundCompound(textures, colliderGrid);
   scene.add(compound.group);
+
+  const groundCover = createGroundCover();
+  scene.add(groundCover.group);
+
+  const jeep = createForestryJeep();
+  scene.add(jeep.group);
+  colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
+
+  const towerRoofShelter: ShelterBox = {
+    minX: TOWER_POS.x - 4.1,
+    maxX: TOWER_POS.x + 4.1,
+    minY: TOWER_DECK_Y - 0.2,
+    maxY: TOWER_DECK_Y + 4.3,
+    minZ: TOWER_POS.z - 4.1,
+    maxZ: TOWER_POS.z + 4.1,
+  };
 
   // Solid geometry list for searchlight raycast occlusion (never includes cabin glass panes!)
   const allOccluders: THREE.Object3D[] = [
     ...tower.occluders,
     ...compound.occluders,
     terrain.mesh,
+  ];
+  const allOccludersWithJeep: THREE.Object3D[] = [
+    ...allOccluders,
+    ...jeep.occluders,
   ];
 
   const weather = createWeatherSystem();
@@ -193,6 +227,31 @@ function bootstrap(): void {
   let breakerShake = 0;
   let openingDispatchTimer = -1;
   let boundaryToastCooldown = 0;
+
+  let inVehicle = false;
+  let jeepLookYaw = 0;
+  let jeepLookPitch = -0.04;
+  let currentStamina = 100;
+  let currentSprintFov = 0;
+  let stepTimer = 0;
+  let footstepCount = 0;
+  let landingCount = 0;
+  let lastGait = 'walk';
+  let lastImpact = 0;
+  const stepTimes: number[] = [];
+
+  const syncWeatherShelters = () => {
+    const shelters: ShelterBox[] = [
+      towerRoofShelter,
+      ...compound.roofShelters,
+      ...landmarks.roofShelters,
+    ];
+    if (inVehicle && jeep.getState().cameraMode === 'cab') {
+      shelters.push(jeep.getCabShelter());
+    }
+    weather.setShelters(shelters);
+  };
+  syncWeatherShelters();
 
   let tutorialSteps = {
     walkedOutside: false,
@@ -335,9 +394,32 @@ function bootstrap(): void {
     },
   });
 
+  const enterOrExitVehicle = (enter: boolean) => {
+    if (enter === inVehicle) return;
+    if (enter) {
+      inVehicle = true;
+      jeepLookYaw = 0;
+      jeepLookPitch = -0.04;
+      tools.setSearchlight(false);
+      tools.setThermal(false);
+      syncWeatherShelters();
+      hud.showToast('Forestry 4×4 • Drive [W/S/A/D] · Exit [E]', 2600);
+    } else {
+      const exitPos = jeep.getDriverExitPosition();
+      const js = jeep.getState();
+      const exitHeadingDeg = (((180 - (js.heading * 180) / Math.PI) % 360) + 360) % 360;
+      inVehicle = false;
+      sound.updateVehicleAudio(false, 0, 0, false);
+      player.setFullPose(exitPos.x, exitPos.y, exitPos.z, exitHeadingDeg, -4, false);
+      colliderGrid.setVehicleCircle(js.x, js.z, 1.85);
+      syncWeatherShelters();
+    }
+  };
+
   const saveCurrentGame = () => {
     const tel = player.getTelemetry();
     const foot = player.getFootPosition();
+    const js = jeep.getState();
     const ok = saveGame({
       version: 1,
       savedAt: new Date().toISOString(),
@@ -358,6 +440,13 @@ function bootstrap(): void {
         headingDeg: tel.headingDeg,
         pitchDeg: tel.pitchDeg,
         crouching: foot.crouching,
+      },
+      vehicle: {
+        x: js.x,
+        z: js.z,
+        heading: js.heading,
+        headlightsOn: js.headlightsOn,
+        inVehicle,
       },
       powerOnline,
       surgeGreen,
@@ -382,6 +471,13 @@ function bootstrap(): void {
     setPowerState(true, false);
     tower.setDoorOpen(true); // Start slightly ajar / open for smooth onboarding
     compound.setCampfireLit(true);
+    inVehicle = false;
+    jeepLookYaw = 0;
+    jeepLookPitch = -0.04;
+    jeep.setPose(COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z, COMPOUND_LAYOUT.jeepBay.rotY, false);
+    colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
+    sound.updateVehicleAudio(false, 0, 0, false);
+    syncWeatherShelters();
     breakerTimer = 42 + Math.random() * 35;
     openingDispatchTimer = 2.0;
     tutorialSteps = {
@@ -442,6 +538,19 @@ function bootstrap(): void {
       tutorialSteps = { ...save.tutorialStepsDone };
     }
 
+    if (save.vehicle) {
+      jeep.setPose(save.vehicle.x, save.vehicle.z, save.vehicle.heading, save.vehicle.headlightsOn);
+      colliderGrid.setVehicleCircle(save.vehicle.x, save.vehicle.z, 1.85);
+      inVehicle = Boolean(save.vehicle.inVehicle);
+    } else {
+      inVehicle = false;
+      jeep.setPose(COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z, COMPOUND_LAYOUT.jeepBay.rotY, false);
+      colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
+    }
+    jeepLookYaw = 0;
+    jeepLookPitch = -0.04;
+    syncWeatherShelters();
+
     player.setFullPose(
       save.player.x,
       save.player.y,
@@ -475,6 +584,7 @@ function bootstrap(): void {
     if (gamePhase === 'failed') return;
     gamePhase = 'failed';
     sound.setPaused(false);
+    sound.updateVehicleAudio(false, 0, 0, false);
     shiftClock.active = false;
     input.exitPointerLock();
     radioOverlay.close();
@@ -496,6 +606,7 @@ function bootstrap(): void {
     if (gamePhase === 'summary') return;
     gamePhase = 'summary';
     sound.setPaused(false);
+    sound.updateVehicleAudio(false, 0, 0, false);
     input.exitPointerLock();
     radioOverlay.close();
     sectorMap.close();
@@ -526,6 +637,11 @@ function bootstrap(): void {
     debugZoomOverride = null;
     input.state.zoomHeld = false;
     openingDispatchTimer = -1;
+    inVehicle = false;
+    jeep.setPose(COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z, COMPOUND_LAYOUT.jeepBay.rotY, false);
+    colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
+    sound.updateVehicleAudio(false, 0, 0, false);
+    syncWeatherShelters();
     setPowerState(true, false);
     tower.setDoorOpen(true);
     radioOverlay.close();
@@ -570,6 +686,7 @@ function bootstrap(): void {
     tools.setSearchlightShadows(spec.searchlightShadows, spec.tier === 'ultra' ? 1024 : 512);
     weather.setQualityEnabled(spec.weatherEffectsEnabled);
     weather.setRainDrawCount(spec.rainDropCount);
+    groundCover.setGrassCount(spec.grassCount);
     resizeRef?.setPixelRatioCap(spec.pixelRatioCap);
 
     sound.setMasterVolume(settings.masterVolume);
@@ -630,12 +747,35 @@ function bootstrap(): void {
   // 7. Input Handling
   let currentFovScale = 1.0;
 
+  const getActiveTelemetry = () => {
+    if (!inVehicle) return player.getTelemetry();
+    const js = jeep.getState();
+    const worldYaw = js.heading + jeepLookYaw;
+    const headingDeg = (((180 - (worldYaw * 180) / Math.PI) % 360) + 360) % 360;
+    return {
+      headingDeg,
+      cardinal: getCompassCardinal(headingDeg),
+      sector: getSectorFromWorldXZ(js.x, js.z),
+      x: js.x,
+      y: js.y + 1.5,
+      z: js.z,
+      pitchDeg: (jeepLookPitch * 180) / Math.PI,
+    };
+  };
+
   const getCombinedInteractTarget = (
     pos: THREE.Vector3,
     dir: THREE.Vector3,
-  ): { id: CabinInteractableId; label: string } | null => {
+  ): { id: WorldInteractableId; label: string } | null => {
+    if (inVehicle) return null;
     const towerTarget = tower.getInteractableTarget(pos, dir);
     if (towerTarget) return towerTarget;
+    if (jeep.canEnter(pos)) {
+      return {
+        id: 'jeep',
+        label: '[E] Drive Forestry 4×4',
+      };
+    }
     // Check proximity to ground stone campfire pit
     const fireDist = pos.distanceTo(compound.campfireWorldPos);
     if (fireDist < 4.0) {
@@ -659,7 +799,7 @@ function bootstrap(): void {
       return;
     }
     sectorMap.close();
-    const tel = player.getTelemetry();
+    const tel = getActiveTelemetry();
     input.exitPointerLock();
     sound.playRadioOpen();
     radioOverlay.setPowerOnline(powerOnline);
@@ -676,7 +816,7 @@ function bootstrap(): void {
     }
     radioOverlay.close();
     input.exitPointerLock();
-    const tel = player.getTelemetry();
+    const tel = getActiveTelemetry();
     sectorMap.updateHeading(tel.headingDeg, tel.sector);
     sectorMap.open();
   };
@@ -684,9 +824,31 @@ function bootstrap(): void {
   const input = new InputManager(canvas, {
     onToggleSearchlight: () => {
       if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+      if (inVehicle) {
+        const on = jeep.toggleHeadlights();
+        sound.playToggleClick(on);
+        hud.showToast(on ? 'Headlights ON' : 'Headlights OFF', 1200);
+        return;
+      }
       tutorialKeysUsed.light = true;
       const on = tools.toggleSearchlight();
       sound.playToggleClick(on);
+    },
+    onToggleHeadlights: () => {
+      if (gamePhase !== 'playing' || settingsOverlay.isOpen() || !inVehicle) return;
+      const on = jeep.toggleHeadlights();
+      sound.playToggleClick(on);
+      hud.showToast(on ? 'Headlights ON' : 'Headlights OFF', 1200);
+    },
+    onHorn: () => {
+      if (gamePhase !== 'playing' || settingsOverlay.isOpen() || !inVehicle) return;
+      sound.playHorn();
+    },
+    onToggleVehicleCam: () => {
+      if (gamePhase !== 'playing' || settingsOverlay.isOpen() || !inVehicle) return;
+      const mode = jeep.toggleCameraMode();
+      syncWeatherShelters();
+      hud.showToast(mode === 'chase' ? 'Chase Camera' : 'Cab View', 1200);
     },
     onToggleThermal: () => {
       if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
@@ -700,12 +862,18 @@ function bootstrap(): void {
     onToggleMap: openMap,
     onInteract: () => {
       if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+      if (inVehicle) {
+        enterOrExitVehicle(false);
+        return;
+      }
       const dir = new THREE.Vector3();
       camera.getWorldDirection(dir);
       const target = getCombinedInteractTarget(camera.position, dir);
       if (!target) return;
 
-      if (target.id === 'radio') openRadio();
+      if (target.id === 'jeep') {
+        enterOrExitVehicle(true);
+      } else if (target.id === 'radio') openRadio();
       else if (target.id === 'map') openMap();
       else if (target.id === 'door') {
         const opened = tower.toggleDoor();
@@ -788,6 +956,12 @@ function bootstrap(): void {
     },
     onMouseDelta: (dx, dy) => {
       if (gamePhase !== 'playing' || radioOverlay.isOpen() || sectorMap.isOpen() || settingsOverlay.isOpen()) return;
+      if (inVehicle) {
+        const ySign = settings.invertY ? -1 : 1;
+        jeepLookYaw = Math.max(-1.35, Math.min(1.35, jeepLookYaw - dx * 0.0022 * settings.mouseSensitivity));
+        jeepLookPitch = Math.max(-0.5, Math.min(0.55, jeepLookPitch - dy * 0.002 * settings.mouseSensitivity * ySign));
+        return;
+      }
       player.applyLookDelta(dx, dy, currentFovScale);
     },
     onZoomChange: (zoomed) => {
@@ -824,6 +998,9 @@ function bootstrap(): void {
     window.__RIDGE9_DEBUG__ = {
       setPose(x, z, headingDeg, pitchDeg) {
         player.setPose(x, z, headingDeg, pitchDeg);
+      },
+      setGroundPose(x, z, headingDeg, pitchDeg) {
+        player.setFullPose(x, getTerrainHeight(x, z), z, headingDeg, pitchDeg, false);
       },
       setFullPose(x, footY, z, headingDeg, pitchDeg, crouching = false) {
         player.setFullPose(x, footY, z, headingDeg, pitchDeg, crouching);
@@ -876,7 +1053,7 @@ function bootstrap(): void {
           gamePhase = 'playing';
           sound.setPaused(false);
           radioOverlay.setPowerOnline(powerOnline);
-          radioOverlay.open(player.getTelemetry().sector);
+          radioOverlay.open(getActiveTelemetry().sector);
         } else if (type === 'map') {
           gamePhase = 'playing';
           sound.setPaused(false);
@@ -893,8 +1070,31 @@ function bootstrap(): void {
       triggerFail(reason = 'Wildfire Uncontained — Campfire spread across Sector A3.') {
         triggerFail(reason);
       },
+      setJeepPose(x, z, headingRad, headlightsOn) {
+        jeep.setPose(x, z, headingRad, headlightsOn);
+        colliderGrid.setVehicleCircle(x, z, 1.85);
+        syncWeatherShelters();
+      },
+      enterJeep(enter) {
+        enterOrExitVehicle(enter);
+      },
+      setJeepCam(mode) {
+        if (jeep.getState().cameraMode !== mode) {
+          jeep.toggleCameraMode();
+        }
+        syncWeatherShelters();
+      },
+      getJeepState() {
+        return { ...jeep.getState(), inVehicle };
+      },
+      getColliderStats() {
+        return { circles: colliderGrid.getCircleCount(), boxes: colliderGrid.getBoxCount() };
+      },
+      getAudioEvents() {
+        return { footsteps: footstepCount, landings: landingCount, lastGait, lastImpact, stepTimes: stepTimes.slice(-20) };
+      },
       getTelemetry() {
-        return player.getTelemetry();
+        return getActiveTelemetry();
       },
       getGameState() {
         return {
@@ -906,6 +1106,7 @@ function bootstrap(): void {
           simTime,
           doorOpen: tower.isDoorOpen(),
           campfireLit: compound.isCampfireLit(),
+          inVehicle,
           summary: anomalyManager.getSummary(),
         };
       },
@@ -937,11 +1138,9 @@ function bootstrap(): void {
   // 10. Main Render Loop (100% frozen simulation when gamePhase === 'paused'!)
   let rafId = 0;
   let lastTime = performance.now();
-  let stepAccum = 0;
-  let prevPosX = camera.position.x;
-  let prevPosZ = camera.position.z;
   let lastWeatherState = weather.update(0, 0, camera.position, () => {});
   const tmpCamDir = new THREE.Vector3();
+  const tmpFootPos = new THREE.Vector3();
 
   const buildObjectives = (activePlay: boolean): { title?: string; items?: ObjectiveItem[]; hints?: TutorialKeyHint[] } => {
     if (!activePlay) return {};
@@ -985,27 +1184,8 @@ function bootstrap(): void {
       boundaryToastCooldown = Math.max(0, boundaryToastCooldown - dt);
     }
 
-    // 1. Weather, Lightning Flashes & Wind Sway
-    if (!isPaused) {
-      lastWeatherState = weather.update(dt, simTime, camera.position, (delaySec, strength) => {
-        sound.scheduleThunder(delaySec, strength);
-      });
-      breakerShake *= Math.exp(-6.5 * dt);
-
-      sky.update(simTime);
-      terrain.update(simTime);
-      terrain.setRainWetness(lastWeatherState.rainIntensity);
-      lake.update(simTime);
-      lake.setWeather(lastWeatherState.rainIntensity, lastWeatherState.windStrength, lastWeatherState.lightningFlash);
-      forest.updateWind(simTime, lastWeatherState.windStrength);
-      tower.update(simTime, lastWeatherState.windStrength, lastWeatherState.rainIntensity);
-      tower.setClockMinutes(shiftClock.inGameMinutes);
-      compound.update(simTime, lastWeatherState.rainIntensity, activePreset.id === 2 || activePreset.id === 3 || activePreset.id === 5);
-      landmarks.update(simTime, activePreset.lights.beaconScale);
-    }
-
     const activePlay = gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen() && !settingsOverlay.isOpen();
-    const zoomHeld = activePlay ? (debugZoomOverride ?? input.state.zoomHeld) : false;
+    const zoomHeld = activePlay && !inVehicle ? (debugZoomOverride ?? input.state.zoomHeld) : false;
     const toolsState = tools.update(
       dt,
       simTime,
@@ -1013,17 +1193,32 @@ function bootstrap(): void {
       lastWeatherState.rainIntensity,
       lastWeatherState.mistStrength,
       input.state.sprint,
-      allOccluders,
+      inVehicle ? allOccluders : allOccludersWithJeep,
+      inVehicle ? 0 : currentSprintFov,
     );
     currentFovScale = toolsState.fovScale;
 
     let currentSurface: 'wood' | 'ground' = 'wood';
-    if (activePlay) {
+    let footstepAllowed = false;
+    let moveSpeed = 0;
+    let moveGait: 'crouch' | 'walk' | 'sprint' = 'walk';
+    if (activePlay && !inVehicle) {
       const moveRes = player.update(dt, input.state, toolsState.swayPitch, toolsState.swayYaw, {
         doorOpen: tower.isDoorOpen(),
         compoundColliders: compound.colliders,
+        colliderGrid,
       });
       currentSurface = moveRes.surface;
+      currentStamina = moveRes.stamina;
+      currentSprintFov = moveRes.sprintFovOffset;
+      footstepAllowed = moveRes.grounded;
+      moveSpeed = moveRes.speed;
+      moveGait = moveRes.gait;
+      if (moveRes.landed) {
+        landingCount += 1;
+        lastImpact = moveRes.impactStrength;
+        sound.playLandingThud(moveRes.surface, moveRes.impactStrength);
+      }
       if (moveRes.speed > 0.4) {
         tutorialKeysUsed.move = true;
       }
@@ -1049,22 +1244,90 @@ function bootstrap(): void {
       }
     }
 
-    // Dynamic wood (cabin/catwalk/stairs) vs ground (dirt/gravel/pine-needle) footsteps
-    const movedDist = Math.hypot(camera.position.x - prevPosX, camera.position.z - prevPosZ);
-    prevPosX = camera.position.x;
-    prevPosZ = camera.position.z;
+    // Update Forestry 4x4 Jeep (physics when driving, gentle suspension settle when parked)
+    if (!isPaused) {
+      jeep.update(
+        dt,
+        simTime,
+        activePlay && inVehicle,
+        activePlay && inVehicle ? input.state : null,
+        colliderGrid,
+        camera,
+        jeepLookYaw,
+        jeepLookPitch,
+      );
+      colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
+      const vs = jeep.getState();
+      sound.updateVehicleAudio(
+        activePlay && inVehicle,
+        Math.abs(vs.speed),
+        vs.throttleAbs,
+        vs.cameraMode === 'cab',
+      );
+      syncWeatherShelters();
+    } else {
+      sound.updateVehicleAudio(false, 0, 0, false);
+    }
+
+    // 1. Weather, Lightning Flashes, Wind Sway & Global Rain
+    if (!isPaused) {
+      lastWeatherState = weather.update(dt, simTime, camera.position, (delaySec, strength) => {
+        sound.scheduleThunder(delaySec, strength);
+      });
+      breakerShake *= Math.exp(-6.5 * dt);
+
+      sky.update(simTime);
+      terrain.update(simTime);
+      terrain.setRainWetness(lastWeatherState.rainIntensity);
+      lake.update(simTime);
+      lake.setWeather(lastWeatherState.rainIntensity, lastWeatherState.windStrength, lastWeatherState.lightningFlash);
+      forest.updateWind(simTime, lastWeatherState.windStrength);
+      tower.update(simTime, lastWeatherState.windStrength, lastWeatherState.rainIntensity);
+      tower.setClockMinutes(shiftClock.inGameMinutes);
+      compound.update(simTime, lastWeatherState.rainIntensity, activePreset.id === 2 || activePreset.id === 3 || activePreset.id === 5);
+      landmarks.update(simTime, activePreset.lights.beaconScale);
+
+      const foot = player.getFootPosition();
+      if (inVehicle) {
+        tmpFootPos.copy(jeep.position);
+      } else {
+        tmpFootPos.set(foot.x, foot.y, foot.z);
+      }
+      groundCover.update(
+        simTime,
+        lastWeatherState.windStrength,
+        tmpFootPos,
+        jeep.position,
+        lighting.activeKeyDirection,
+        activePreset.lights.keyColor,
+        activePreset.sss.color,
+        activePreset.sss.strength,
+        activePreset.lights.hemiSky,
+        activePreset.fog.color,
+        activePreset.fog.density,
+      );
+    }
+
+    // Grounded-only time-based gait footsteps (crouch 0.62s / walk 0.44s / sprint 0.27s)
     const foot = player.getFootPosition();
     const insideCabin =
+      !inVehicle &&
       foot.y >= TOWER_DECK_Y - 0.5 &&
       Math.abs(camera.position.x - TOWER_POS.x) < 2.42 &&
       Math.abs(camera.position.z - TOWER_POS.z) < 2.42;
-    if (activePlay && movedDist > 0.001 && movedDist < 1.5) {
-      stepAccum += movedDist;
-      const stepStride = input.state.crouch ? 1.0 : input.state.sprint ? 1.32 : 1.15;
-      if (stepAccum >= stepStride) {
-        stepAccum -= stepStride;
-        sound.playFootstep(insideCabin, currentSurface);
+    const stepInterval = moveGait === 'crouch' ? 0.62 : moveGait === 'sprint' ? 0.27 : 0.44;
+    if (activePlay && !inVehicle && footstepAllowed && moveSpeed > 0.35) {
+      stepTimer += dt;
+      if (stepTimer >= stepInterval) {
+        stepTimer -= stepInterval;
+        footstepCount += 1;
+        lastGait = moveGait;
+        stepTimes.push(simTime);
+        if (stepTimes.length > 40) stepTimes.shift();
+        sound.playFootstep(insideCabin, currentSurface, moveGait);
       }
+    } else if (!isPaused) {
+      stepTimer = Math.min(stepTimer, stepInterval * 0.55);
     }
 
     camera.getWorldDirection(tmpCamDir);
@@ -1134,7 +1397,7 @@ function bootstrap(): void {
     const anomSummary = anomalyManager.getSummary();
     if (!isPaused) {
       sound.updateAmbience(dt, {
-        insideCabin,
+        insideCabin: insideCabin || (inVehicle && jeep.getState().cameraMode === 'cab'),
         windStrength: lastWeatherState.windStrength,
         rainIntensity: lastWeatherState.rainIntensity,
         isNight: activePreset.id === 2 || activePreset.id === 3,
@@ -1184,7 +1447,7 @@ function bootstrap(): void {
       camera.position.y += Math.cos(simTime * 49.0) * shakeMag;
     }
 
-    const telemetry = player.getTelemetry();
+    const telemetry = getActiveTelemetry();
     if (sectorMap.isOpen()) {
       sectorMap.updateHeading(telemetry.headingDeg, telemetry.sector);
     }
@@ -1201,6 +1464,7 @@ function bootstrap(): void {
     camera.position.y = savedCamY;
 
     const objInfo = buildObjectives(gamePhase === 'playing' || gamePhase === 'paused');
+    const js = jeep.getState();
 
     hud.update(
       telemetry,
@@ -1224,6 +1488,11 @@ function bootstrap(): void {
         objectiveTitle: objInfo.title,
         objectiveItems: objInfo.items,
         tutorialHints: objInfo.hints,
+        stamina: currentStamina,
+        driving: inVehicle,
+        jeepSpeedKmh: Math.abs(js.speed) * 3.6,
+        jeepCamMode: js.cameraMode,
+        jeepLightsOn: js.headlightsOn,
       },
     );
   };
@@ -1243,6 +1512,8 @@ function bootstrap(): void {
     hud.dispose();
     tools.dispose();
     weather.dispose();
+    jeep.dispose();
+    groundCover.dispose();
     compound.dispose();
     tower.dispose();
     landmarks.dispose();

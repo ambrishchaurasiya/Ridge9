@@ -17,6 +17,9 @@ export interface InputCallbacks {
   onToggleRadio?: () => void;
   onToggleMap?: () => void;
   onInteract?: () => void;
+  onHorn?: () => void;
+  onToggleVehicleCam?: () => void;
+  onToggleHeadlights?: () => void;
   onEscape?: () => void;
   onDebugSpawnEvent?: () => void;
   onToggleFps?: () => void;
@@ -60,7 +63,7 @@ export class InputManager {
   private readonly handleKeyDown = (e: KeyboardEvent) => {
     const key = e.key.toLowerCase();
     const code = e.code || key;
-    if (code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight' || code === 'Space') {
+    if (code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight' || code === 'Space' || code === 'Tab') {
       e.preventDefault();
     }
     if (code === 'F11') {
@@ -97,6 +100,12 @@ export class InputManager {
       if (this.canFireToggle('KeyM')) this.callbacks.onToggleMap?.();
     } else if (e.code === 'KeyE' || key === 'e') {
       if (this.canFireToggle('KeyE')) this.callbacks.onInteract?.();
+    } else if (e.code === 'KeyH' || key === 'h') {
+      if (this.canFireToggle('KeyH')) this.callbacks.onHorn?.();
+    } else if (e.code === 'KeyB' || e.code === 'Tab' || key === 'b') {
+      if (this.canFireToggle('VehicleCam')) this.callbacks.onToggleVehicleCam?.();
+    } else if (e.code === 'KeyL' || key === 'l') {
+      if (this.canFireToggle('KeyL')) this.callbacks.onToggleHeadlights?.();
     } else if (e.code === 'KeyP' || key === 'p') {
       if (this.canFireToggle('KeyP')) this.callbacks.onToggleFps?.();
     } else if (e.code === 'KeyV' || key === 'v') {

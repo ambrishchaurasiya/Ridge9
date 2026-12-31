@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { createTriplanarRockMaterial } from '../shaders/triplanarRockShader';
+import { COMPOUND_LAYOUT, type SpatialColliderGrid } from './colliders';
 import { LANDMARKS, TOWER_POS, WATER_LEVEL } from './constants';
 import { mulberry32 } from './noise';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 import {
   ROAD_HALF_WIDTH,
+  getCompoundTrailFactor,
   getLakeNormalizedDistance,
   getRoadDistance,
   getTerrainHeight,
@@ -197,7 +199,10 @@ interface TreePlacement {
   tint: number;
 }
 
-export function createForestAndRocks(textures: ProceduralTextureLibrary): ForestBundle {
+export function createForestAndRocks(
+  textures: ProceduralTextureLibrary,
+  colliderGrid?: SpatialColliderGrid,
+): ForestBundle {
   const group = new THREE.Group();
   group.name = 'ForestAndRocks';
   const rng = mulberry32(90210);
@@ -205,9 +210,10 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
 
   // Strict sightline clearing so NO tree blocks landmarks or ground compound from the catwalk
   const isClearCorridor = (x: number, z: number): boolean => {
-    if (Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z) < 27) return true;
+    if (Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z) < 33) return true;
     // Ground overlook bench & trail view toward lake
-    if (Math.hypot(x - -23.5, z - -16.5) < 9.5) return true;
+    if (Math.hypot(x - COMPOUND_LAYOUT.overlookBench.x, z - COMPOUND_LAYOUT.overlookBench.z) < 10.5) return true;
+    if (getCompoundTrailFactor(x, z) > 0.15) return true;
 
     // North shore cabin yard + direct lake-side sightline strip
     if (Math.hypot(x - LANDMARKS.cabin.x, z - LANDMARKS.cabin.z) < 25) return true;
@@ -442,6 +448,10 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
       else if (p.tint < 0.92) tmpCol.copy(cMid).lerp(cWarm, (p.tint - 0.45) / 0.47);
       else tmpCol.copy(cWarm).lerp(cAutumn, (p.tint - 0.92) / 0.08);
       folInst.setColorAt(i, tmpCol);
+
+      // Register solid trunk cylinder collider scaled accurately by tree archetype/scale
+      const baseTrunkR = name === 'RidgeSpruce' ? 0.56 : 0.64;
+      colliderGrid?.addCircle(p.x, p.z, baseTrunkR * p.scaleX);
     }
 
     trunkInst.instanceMatrix.needsUpdate = true;
@@ -468,6 +478,7 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     dummy.scale.set(p.scaleX, p.scaleY * 0.95, p.scaleX);
     dummy.updateMatrix();
     snagInst.setMatrixAt(i, dummy.matrix);
+    colliderGrid?.addCircle(p.x, p.z, 0.48 * p.scaleX);
   }
   snagInst.instanceMatrix.needsUpdate = true;
   snagInst.receiveShadow = true;
@@ -497,19 +508,31 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
 
   const rockSpecs: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; rx: number; ry: number; rz: number; shade: number }> = [];
 
-  // Ring of granite boulders around lookout promontory
-  for (let i = 0; i < 36; i++) {
-    const a = (i / 36) * Math.PI * 2 + rng() * 0.18;
-    const rad = 11.5 + rng() * 18;
+  const isNearCompoundProp = (x: number, z: number): boolean => {
+    if (Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z) < 26.0) return true;
+    if (getCompoundTrailFactor(x, z) > 0.1) return true;
+    if (Math.hypot(x - COMPOUND_LAYOUT.generatorShed.x, z - COMPOUND_LAYOUT.generatorShed.z) < 6.0) return true;
+    if (Math.hypot(x - COMPOUND_LAYOUT.outhouse.x, z - COMPOUND_LAYOUT.outhouse.z) < 4.5) return true;
+    if (Math.hypot(x - COMPOUND_LAYOUT.campfire.x, z - COMPOUND_LAYOUT.campfire.z) < 5.0) return true;
+    if (Math.hypot(x - COMPOUND_LAYOUT.jeepBay.x, z - COMPOUND_LAYOUT.jeepBay.z) < 6.5) return true;
+    if (Math.hypot(x - COMPOUND_LAYOUT.overlookBench.x, z - COMPOUND_LAYOUT.overlookBench.z) < 5.0) return true;
+    return false;
+  };
+
+  // Ring of granite boulders edging the expanded lookout clearing (never blocking trails or buildings!)
+  for (let i = 0; i < 40; i++) {
+    const a = (i / 40) * Math.PI * 2 + rng() * 0.18;
+    const rad = 28.0 + rng() * 14;
     const x = Math.cos(a) * rad;
     const z = Math.sin(a) * rad;
+    if (isNearCompoundProp(x, z)) continue;
     const y = getTerrainHeight(x, z);
-    const s = 0.9 + rng() * 1.9;
+    const s = 1.0 + rng() * 1.9;
     rockSpecs.push({
-      x, y: y - s * 0.34, z,
-      sx: s * (0.9 + rng() * 0.6), sy: s * (0.65 + rng() * 0.45), sz: s * (0.85 + rng() * 0.55),
-      rx: rng() * 0.5, ry: rng() * Math.PI * 2, rz: rng() * 0.5,
-      shade: 0.86 + rng() * 0.26,
+      x, y: y - s * 0.44, z,
+      sx: s * (0.9 + rng() * 0.55), sy: s * (0.65 + rng() * 0.42), sz: s * (0.85 + rng() * 0.5),
+      rx: rng() * 0.35, ry: rng() * Math.PI * 2, rz: rng() * 0.35,
+      shade: 0.86 + rng() * 0.24,
     });
   }
 
@@ -524,9 +547,9 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     if (y < WATER_LEVEL - 0.8 || y > WATER_LEVEL + 4.8) continue;
     const s = 0.75 + rng() * 2.5;
     rockSpecs.push({
-      x, y: y - s * 0.38, z,
+      x, y: y - s * 0.46, z,
       sx: s * (1.0 + rng() * 0.65), sy: s * (0.6 + rng() * 0.42), sz: s * (0.9 + rng() * 0.55),
-      rx: rng() * 0.4, ry: rng() * Math.PI * 2, rz: rng() * 0.4,
+      rx: rng() * 0.35, ry: rng() * Math.PI * 2, rz: rng() * 0.35,
       shade: y < WATER_LEVEL + 1.0 ? 0.58 + rng() * 0.15 : 0.84 + rng() * 0.28,
     });
   }
@@ -538,9 +561,9 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     const y = getTerrainHeight(x, z);
     const s = 1.6 + rng() * 4.4;
     rockSpecs.push({
-      x, y: y - s * 0.38, z,
+      x, y: y - s * 0.48, z,
       sx: s * (1.0 + rng() * 0.65), sy: s * (0.62 + rng() * 0.48), sz: s * (0.85 + rng() * 0.6),
-      rx: rng() * 0.5, ry: rng() * Math.PI * 2, rz: rng() * 0.5,
+      rx: rng() * 0.4, ry: rng() * Math.PI * 2, rz: rng() * 0.4,
       shade: 0.82 + rng() * 0.28,
     });
   }
@@ -557,6 +580,8 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     rockInst.setMatrixAt(i, dummy.matrix);
     rCol.setRGB(r.shade, r.shade * 0.98, r.shade * 0.94);
     rockInst.setColorAt(i, rCol);
+    // Register solid boulder collision cylinder
+    colliderGrid?.addCircle(r.x, r.z, Math.max(r.sx, r.sz) * 0.82);
   }
   rockInst.instanceMatrix.needsUpdate = true;
   if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;

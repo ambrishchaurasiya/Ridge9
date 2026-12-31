@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { InputState } from '../engine/input';
-import { TOWER_DECK_Y, TOWER_GROUND_Y, TOWER_POS, getCompassCardinal, getSectorFromWorldXZ } from '../world/constants';
+import type { SpatialColliderGrid } from '../world/colliders';
+import { TOWER_DECK_Y, TOWER_GROUND_Y, TOWER_POS, WATER_LEVEL, getCompassCardinal, getSectorFromWorldXZ } from '../world/constants';
 import { LANDINGS, STAIR_GAP, STAIR_RAMPS, sampleTowerSurfaceY } from '../world/stairsLayout';
 import { getTerrainHeight } from '../world/terrain';
 import { TOWER_COLLISION, type ColliderBox } from '../world/tower';
@@ -8,23 +9,31 @@ import { TOWER_COLLISION, type ColliderBox } from '../world/tower';
 export const PLAYER_EYE_HEIGHT = 1.66;
 export const PLAYER_CROUCH_HEIGHT = 1.05;
 export const PLAYER_RADIUS = 0.28;
+export type PlayerGait = 'crouch' | 'walk' | 'sprint';
+
 const MOVE_SPEED = 4.2;
-const SPRINT_MULTIPLIER = 1.7;
+const SPRINT_MULTIPLIER = 1.72;
 const CROUCH_MULTIPLIER = 0.56;
-const ACCEL = 14.0;
-const JUMP_VELOCITY = 6.2;
-const GRAVITY = 18.5;
+const ACCEL = 14.5;
+const AIR_ACCEL = 5.2;
+const JUMP_VELOCITY = 6.35;
+const GRAVITY = 19.0;
+const COYOTE_TIME = 0.10;
+const JUMP_BUFFER_TIME = 0.10;
+const STAMINA_DRAIN_PER_SEC = 21.0;
+const STAMINA_REGEN_PER_SEC = 18.0;
+const STAMINA_REGEN_DELAY = 0.65;
 const BASE_MOUSE_SENS = 0.0021;
 const MIN_PITCH = -Math.PI * 0.44;
 const MAX_PITCH = Math.PI * 0.42;
-const COMPOUND_MAX_RADIUS = 108;
+const WORLD_EXPLORE_RADIUS = 460;
 
-// Tower footing piers at ground level so player cannot walk straight through concrete bases
+// Tower footing piers at ground level so player cannot walk through concrete bases
 const TOWER_GROUND_PIERS: ColliderBox[] = [
-  { minX: -4.1, maxX: -2.9, minZ: -4.1, maxZ: -2.9 },
-  { minX: 2.9, maxX: 4.1, minZ: -4.1, maxZ: -2.9 },
-  { minX: -4.1, maxX: -2.9, minZ: 2.9, maxZ: 4.1 },
-  { minX: 2.9, maxX: 4.1, minZ: 2.9, maxZ: 4.1 },
+  { minX: -4.15, maxX: -2.85, minZ: -4.15, maxZ: -2.85 },
+  { minX: 2.85, maxX: 4.15, minZ: -4.15, maxZ: -2.85 },
+  { minX: -4.15, maxX: -2.85, minZ: 2.85, maxZ: 4.15 },
+  { minX: 2.85, maxX: 4.15, minZ: 2.85, maxZ: 4.15 },
 ];
 
 export interface PlayerTelemetry {
@@ -40,8 +49,13 @@ export interface PlayerTelemetry {
 export interface PlayerMoveResult {
   surface: 'wood' | 'ground';
   speed: number;
+  gait: PlayerGait;
   crouching: boolean;
   grounded: boolean;
+  landed: boolean;
+  impactStrength: number; // 0..1 scaled by peak fallSpeed
+  stamina: number; // 0..100
+  sprintFovOffset: number; // 0..4 degrees
   hitBoundary: boolean;
   footY: number;
 }
@@ -49,32 +63,46 @@ export interface PlayerMoveResult {
 export interface PlayerUpdateOptions {
   doorOpen: boolean;
   compoundColliders?: ColliderBox[];
+  colliderGrid?: SpatialColliderGrid;
 }
 
 export class PlayerController {
   public readonly camera: THREE.PerspectiveCamera;
-  public yaw = 0; // 0 = looking North (-Z) straight over the desk & lake toward the cabin
-  public pitch = -0.055; // Slight natural downward gaze across the valley
+  public yaw = 0; // 0 = looking North (-Z)
+  public pitch = -0.055;
   public sensitivityScale = 1.0;
   public invertY = false;
 
   private posX: number = TOWER_POS.x;
-  private posZ: number = TOWER_POS.z + 0.35; // Center-south inside cabin facing North
+  private posZ: number = TOWER_POS.z + 0.35;
   private footY: number = TOWER_DECK_Y;
   private velX = 0;
   private velZ = 0;
   private velY = 0;
   private grounded = true;
+  private coyoteTimer = COYOTE_TIME;
+  private jumpBufferTimer = 0;
+  private wasJumpHeld = false;
+  private airTime = 0;
+  private peakFallSpeed = 0;
+  private landingDip = 0;
+  private landingDipVel = 0;
+
+  private stamina = 100;
+  private staminaRegenWait = 0;
+  private exhausted = false;
+  private sprintBlend = 0;
+
   private currentSurface: 'wood' | 'ground' = 'wood';
   private currentEyeHeight = PLAYER_EYE_HEIGHT;
   private crouching = false;
-  private wasJumpHeld = false;
   private hitBoundary = false;
   private bobTimer = 0;
 
   private readonly forwardVec = new THREE.Vector3();
   private readonly rightVec = new THREE.Vector3();
   private readonly rayDir = new THREE.Vector3();
+  private readonly gridRes = { x: 0, z: 0, hit: false };
 
   constructor(camera: THREE.PerspectiveCamera) {
     this.camera = camera;
@@ -97,10 +125,15 @@ export class PlayerController {
     this.velZ = 0;
     this.velY = 0;
     this.grounded = true;
+    this.coyoteTimer = COYOTE_TIME;
+    this.jumpBufferTimer = 0;
+    this.airTime = 0;
+    this.peakFallSpeed = 0;
+    this.landingDip = 0;
+    this.landingDipVel = 0;
     this.crouching = false;
     this.currentEyeHeight = PLAYER_EYE_HEIGHT;
     this.currentSurface = 'wood';
-    // headingDeg = 0 (N), 90 (E), 180 (S), 270 (W) -> yaw = -headingRad
     this.yaw = -(yawDeg * Math.PI) / 180;
     this.pitch = (pitchDeg * Math.PI) / 180;
     this.resolveCollisions(true, []);
@@ -121,6 +154,10 @@ export class PlayerController {
     this.velX = 0;
     this.velZ = 0;
     this.velY = 0;
+    this.airTime = 0;
+    this.peakFallSpeed = 0;
+    this.landingDip = 0;
+    this.landingDipVel = 0;
     this.crouching = crouching;
     this.currentEyeHeight = crouching ? PLAYER_CROUCH_HEIGHT : PLAYER_EYE_HEIGHT;
     this.yaw = -(yawDeg * Math.PI) / 180;
@@ -128,17 +165,23 @@ export class PlayerController {
     const sample = sampleTowerSurfaceY(this.posX, this.posZ, this.footY + 0.35, getTerrainHeight(this.posX, this.posZ));
     this.currentSurface = sample.surface;
     this.grounded = Math.abs(this.footY - sample.y) < 0.2;
+    this.coyoteTimer = this.grounded ? COYOTE_TIME : 0;
     this.syncCamera(0, 0, 0);
   }
 
-  public getFootPosition(): { x: number; y: number; z: number; crouching: boolean; surface: 'wood' | 'ground' } {
+  public getFootPosition(): { x: number; y: number; z: number; crouching: boolean; surface: 'wood' | 'ground'; grounded: boolean } {
     return {
       x: this.posX,
       y: this.footY,
       z: this.posZ,
       crouching: this.crouching,
       surface: this.currentSurface,
+      grounded: this.grounded,
     };
+  }
+
+  public getStamina(): number {
+    return this.stamina;
   }
 
   public update(
@@ -151,7 +194,6 @@ export class PlayerController {
     const clampedDt = Math.min(dt, 0.05);
     this.hitBoundary = false;
 
-    // Horizontal forward/right from current yaw
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
     this.forwardVec.set(-sinY, 0, -cosY);
@@ -186,50 +228,106 @@ export class PlayerController {
     const targetEye = this.crouching ? PLAYER_CROUCH_HEIGHT : PLAYER_EYE_HEIGHT;
     this.currentEyeHeight += (targetEye - this.currentEyeHeight) * (1 - Math.exp(-12.5 * clampedDt));
 
+    // Stamina-backed sprint logic
+    const wantsSprint = input.sprint && inputLen > 0.1 && !this.crouching && !input.zoomHeld;
+    const isSprinting = wantsSprint && !this.exhausted && this.stamina > 1.0 && this.grounded;
+
+    if (isSprinting) {
+      this.stamina = Math.max(0, this.stamina - STAMINA_DRAIN_PER_SEC * clampedDt);
+      this.staminaRegenWait = STAMINA_REGEN_DELAY;
+      if (this.stamina <= 0.5) {
+        this.exhausted = true;
+      }
+    } else {
+      if (this.staminaRegenWait > 0) {
+        this.staminaRegenWait -= clampedDt;
+      } else {
+        this.stamina = Math.min(100, this.stamina + STAMINA_REGEN_PER_SEC * clampedDt);
+        if (this.exhausted && this.stamina >= 22) {
+          this.exhausted = false;
+        }
+      }
+    }
+
+    let gait: PlayerGait = 'walk';
     let speedMult = 1.0;
     if (input.zoomHeld) {
       speedMult = 0.48;
+      gait = 'crouch';
     } else if (this.crouching) {
       speedMult = CROUCH_MULTIPLIER;
-    } else if (input.sprint && inputLen > 0.1) {
+      gait = 'crouch';
+    } else if (isSprinting) {
       speedMult = SPRINT_MULTIPLIER;
+      gait = 'sprint';
     }
+
+    this.sprintBlend += ((isSprinting ? 1 : 0) - this.sprintBlend) * (1 - Math.exp(-8.5 * clampedDt));
+
     const targetSpeed = MOVE_SPEED * speedMult;
-    const blend = 1 - Math.exp(-ACCEL * clampedDt);
+    const accelRate = this.grounded ? ACCEL : AIR_ACCEL;
+    const blend = 1 - Math.exp(-accelRate * clampedDt);
     this.velX += (inputX * targetSpeed - this.velX) * blend;
     this.velZ += (inputZ * targetSpeed - this.velZ) * blend;
 
-    // Jump edge trigger
+    // Coyote time & jump buffering for crisp, responsive jump feel
+    if (this.grounded) {
+      this.coyoteTimer = COYOTE_TIME;
+    } else {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - clampedDt);
+    }
+
     const jumpPressed = input.jump && !this.wasJumpHeld;
     this.wasJumpHeld = input.jump;
-    if (jumpPressed && this.grounded && !input.zoomHeld) {
+    if (jumpPressed) {
+      this.jumpBufferTimer = JUMP_BUFFER_TIME;
+    } else {
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - clampedDt);
+    }
+
+    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0 && !input.zoomHeld) {
       this.velY = JUMP_VELOCITY;
       this.grounded = false;
+      this.coyoteTimer = 0;
+      this.jumpBufferTimer = 0;
+      this.airTime = 0;
+      this.peakFallSpeed = 0;
     }
 
-    // Apply gravity
     if (!this.grounded) {
       this.velY -= GRAVITY * clampedDt;
+      this.airTime += clampedDt;
+      if (this.velY < 0) {
+        this.peakFallSpeed = Math.max(this.peakFallSpeed, -this.velY);
+      }
     }
 
-    // Sub-step horizontal movement & collisions
+    // Sub-step horizontal movement & smooth sliding collisions
     const subSteps = clampedDt > 0.02 ? 3 : 2;
     const stepDt = clampedDt / subSteps;
     const compoundColliders = options.compoundColliders ?? [];
     for (let s = 0; s < subSteps; s++) {
       this.posX += this.velX * stepDt;
       this.posZ += this.velZ * stepDt;
-      this.resolveCollisions(options.doorOpen, compoundColliders);
+      this.resolveCollisions(options.doorOpen, compoundColliders, options.colliderGrid);
     }
 
-    // Vertical surface sampling (deck / landings / switchback ramps / valley terrain)
+    // Vertical surface sampling
+    const wasGrounded = this.grounded;
     this.footY += this.velY * clampedDt;
     const groundY = getTerrainHeight(this.posX, this.posZ);
     const sample = sampleTowerSurfaceY(this.posX, this.posZ, this.footY, groundY);
     this.currentSurface = sample.surface;
 
-    if (this.footY <= sample.y + (this.grounded ? 0.55 : 0.02) && this.velY <= 0.1) {
-      // Smoothly snap down onto ramps & floors when walking, or land cleanly from jump
+    let landed = false;
+    let impactStrength = 0;
+
+    if (this.footY <= sample.y + (this.grounded ? 0.55 : 0.03) && this.velY <= 0.1) {
+      if (!wasGrounded && this.airTime > 0.14) {
+        landed = true;
+        impactStrength = Math.max(0.22, Math.min(1.0, (this.peakFallSpeed - 2.0) / 10.5));
+        this.landingDipVel -= impactStrength * 2.25;
+      }
       if (this.grounded && sample.y < this.footY) {
         const snapBlend = 1 - Math.exp(-26 * clampedDt);
         this.footY += (sample.y - this.footY) * snapBlend;
@@ -239,49 +337,75 @@ export class PlayerController {
       }
       this.velY = 0;
       this.grounded = true;
-    } else if (this.footY > sample.y + 0.08) {
+      this.airTime = 0;
+      this.peakFallSpeed = 0;
+    } else if (this.footY > sample.y + 0.09) {
       this.grounded = false;
     }
 
-    // Never fall beneath actual terrain
+    // Clamp beneath terrain never possible
     if (this.footY < groundY) {
+      if (!wasGrounded && this.airTime > 0.14) {
+        landed = true;
+        impactStrength = Math.max(0.22, Math.min(1.0, (this.peakFallSpeed - 2.0) / 10.5));
+        this.landingDipVel -= impactStrength * 2.25;
+      }
       this.footY = groundY;
       this.velY = 0;
       this.grounded = true;
+      this.airTime = 0;
+      this.peakFallSpeed = 0;
     }
+
+    // Spring-damper landing dip & crisp recovery
+    const springK = 120.0;
+    const dampC = 16.0;
+    this.landingDipVel += (-springK * this.landingDip - dampC * this.landingDipVel) * clampedDt;
+    this.landingDip += this.landingDipVel * clampedDt;
+    if (this.landingDip < -0.28) this.landingDip = -0.28;
+    if (this.landingDip > 0.08) this.landingDip = 0.08;
 
     const speed = Math.hypot(this.velX, this.velZ);
     if (speed > 0.15 && this.grounded) {
-      this.bobTimer += clampedDt * (speed * (this.crouching ? 1.8 : 2.15));
+      this.bobTimer += clampedDt * (speed * (isSprinting ? 2.4 : this.crouching ? 1.8 : 2.15));
     } else {
       this.bobTimer += clampedDt * 0.5;
     }
-    const bobAmp = this.crouching ? 0.012 : input.zoomHeld ? 0.008 : 0.032;
+    const bobAmp = this.crouching ? 0.012 : input.zoomHeld ? 0.008 : isSprinting ? 0.052 : 0.030;
     const bobOffset =
       speed > 0.15 && this.grounded
         ? Math.sin(this.bobTimer) * bobAmp * Math.min(1.25, speed / MOVE_SPEED)
         : 0;
 
-    this.syncCamera(bobOffset, swayPitch, swayYaw);
+    this.syncCamera(bobOffset + this.landingDip, swayPitch, swayYaw);
 
     return {
       surface: this.currentSurface,
       speed,
+      gait,
       crouching: this.crouching,
       grounded: this.grounded,
+      landed,
+      impactStrength,
+      stamina: this.stamina,
+      sprintFovOffset: this.sprintBlend * 4.0,
       hitBoundary: this.hitBoundary,
       footY: this.footY,
     };
   }
 
-  private resolveCollisions(doorOpen: boolean, compoundColliders: ColliderBox[]): void {
+  private resolveCollisions(
+    doorOpen: boolean,
+    compoundColliders: ColliderBox[],
+    colliderGrid?: SpatialColliderGrid,
+  ): void {
     const r = PLAYER_RADIUS;
-    const onTowerDeck = this.footY >= TOWER_DECK_Y - 1.65;
+    const distFromTowerXZ = Math.hypot(this.posX - TOWER_POS.x, this.posZ - TOWER_POS.z);
+    const onTowerDeck = distFromTowerXZ < 6.2 && this.footY >= TOWER_DECK_Y - 1.65;
 
     if (onTowerDeck) {
       const maxCatwalk = TOWER_COLLISION.catwalkHalfSize - r;
       for (let iter = 0; iter < 3; iter++) {
-        // Allow stepping straight out the SE catwalk stair gap onto Landing 0!
         const inStairGapX = this.posX >= STAIR_GAP.minX + 0.14 && this.posX <= STAIR_GAP.maxX - 0.14;
         const onLanding0OrBelow = inStairGapX && this.posZ >= TOWER_COLLISION.catwalkHalfSize - r - 0.05;
 
@@ -290,11 +414,9 @@ export class PlayerController {
         if (!inStairGapX && this.posZ > maxCatwalk) {
           this.posZ = maxCatwalk;
         } else if (onLanding0OrBelow) {
-          // Keep safely inside Landing 0 width while exiting the catwalk
           this.posX = Math.max(LANDINGS[0].minX + r * 0.65, Math.min(LANDINGS[0].maxX - r * 0.65, this.posX));
         }
 
-        // Push out of cabin walls and interior furniture
         for (const box of TOWER_COLLISION.wallColliders) {
           this.pushOutOfBox(box, r);
         }
@@ -305,10 +427,9 @@ export class PlayerController {
       return;
     }
 
-    // Check if currently navigating the 3-flight switchback stairs / landings
-    if (this.footY > TOWER_GROUND_Y + 0.35) {
+    // Navigating the 3-flight switchback stairs / landings (ONLY within tower stair footprint!)
+    if (distFromTowerXZ < 9.5 && this.footY > TOWER_GROUND_Y + 0.35 && this.footY < TOWER_DECK_Y + 1.5) {
       let matched = false;
-      // Union lateral containment across whichever landing/ramp the player occupies
       let uMinX = Infinity;
       let uMaxX = -Infinity;
       let uMinZ = Infinity;
@@ -352,7 +473,9 @@ export class PlayerController {
       return;
     }
 
-    // Ground clearing compound collisions & soft wilderness radius
+    // Ground & valley exploration: tower piers + compound props + SpatialColliderGrid (trees, boulders, buildings, jeep)
+    const prevX = this.posX;
+    const prevZ = this.posZ;
     for (let iter = 0; iter < 2; iter++) {
       for (const pier of TOWER_GROUND_PIERS) {
         this.pushOutOfBox(pier, r);
@@ -360,11 +483,24 @@ export class PlayerController {
       for (const box of compoundColliders) {
         this.pushOutOfBox(box, r);
       }
+      if (colliderGrid) {
+        colliderGrid.resolveCircle(this.posX, this.posZ, r, true, this.gridRes);
+        this.posX = this.gridRes.x;
+        this.posZ = this.gridRes.z;
+      }
     }
 
+    // Keep player out of deep lake water
+    const terrainHere = getTerrainHeight(this.posX, this.posZ);
+    if (terrainHere < WATER_LEVEL - 0.15) {
+      this.posX = prevX;
+      this.posZ = prevZ;
+    }
+
+    // Soft valley perimeter boundary
     const dist = Math.hypot(this.posX - TOWER_POS.x, this.posZ - TOWER_POS.z);
-    if (dist > COMPOUND_MAX_RADIUS) {
-      const scale = COMPOUND_MAX_RADIUS / dist;
+    if (dist > WORLD_EXPLORE_RADIUS) {
+      const scale = WORLD_EXPLORE_RADIUS / dist;
       this.posX = TOWER_POS.x + (this.posX - TOWER_POS.x) * scale;
       this.posZ = TOWER_POS.z + (this.posZ - TOWER_POS.z) * scale;
       this.hitBoundary = true;

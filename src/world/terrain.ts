@@ -10,6 +10,7 @@ import {
   WATER_LEVEL,
   WORLD_SIZE,
 } from './constants';
+import { COMPOUND_LAYOUT } from './colliders';
 import { fbm2D, lerp, ridgedFbm2D, smoothstep } from './noise';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 
@@ -147,21 +148,26 @@ function getBaseTerrainHeight(x: number, z: number): number {
   }
 
   // Strictly preserve flattened anchor pads:
-  // 1) Central lookout tower rocky promontory at (0, 0)
+  // 1) Central lookout tower & ground compound clearing at (0, 0) — generous breathing room
   const towerDist = Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z);
-  const towerPlateau = 1 - smoothstep(10.5, 42.0, towerDist);
+  const towerPlateau = 1 - smoothstep(26.5, 48.0, towerDist);
   h = lerp(h, TOWER_GROUND_Y, towerPlateau);
+
+  // Subtle flat micro-pads for outer clearing props (bench sits slightly outside main plateau)
+  const benchDist = Math.hypot(x - COMPOUND_LAYOUT.overlookBench.x, z - COMPOUND_LAYOUT.overlookBench.z);
+  const benchPad = 1 - smoothstep(2.4, 7.5, benchDist);
+  h = lerp(h, TOWER_GROUND_Y - 0.15, benchPad * 0.92);
 
   // 2) North shore cabin pad
   const cabinDist = Math.hypot(x - LANDMARKS.cabin.x, z - LANDMARKS.cabin.z);
-  const cabinPad = 1 - smoothstep(11.0, 32.0, cabinDist);
+  const cabinPad = 1 - smoothstep(12.5, 34.0, cabinDist);
   h = lerp(h, LANDMARKS.cabin.padY, cabinPad);
 
   // 3) East ridge radio tower shoulder & pad
   const radioDist = Math.hypot(x - LANDMARKS.radioTower.x, z - LANDMARKS.radioTower.z);
   const radioShoulder = 1 - smoothstep(16.0, 125.0, radioDist);
   h = Math.max(h, lerp(h, LANDMARKS.radioTower.padY - 4.0, radioShoulder * 0.92));
-  const radioPad = 1 - smoothstep(13.0, 42.0, radioDist);
+  const radioPad = 1 - smoothstep(15.0, 44.0, radioDist);
   h = lerp(h, LANDMARKS.radioTower.padY, radioPad);
 
   // 4) West cliff overhang bench
@@ -204,12 +210,120 @@ export function getTerrainNormal(x: number, z: number, out = new THREE.Vector3()
   return out.set(hL - hR, 2 * e, hD - hU).normalize();
 }
 
+export interface FootprintSample {
+  centerY: number;
+  minY: number;
+  maxY: number;
+  normal: THREE.Vector3;
+}
+
+/**
+ * Samples terrain heights across a structure's center + perimeter corners so foundations
+ * always bury safely past minY (zero floating downhill corners on slopes!).
+ */
+export function sampleFootprint(
+  x: number,
+  z: number,
+  halfW: number,
+  halfD: number,
+  rotY = 0,
+): FootprintSample {
+  const cos = Math.cos(rotY);
+  const sin = Math.sin(rotY);
+  const centerY = getTerrainHeight(x, z);
+  let minY = centerY;
+  let maxY = centerY;
+
+  const corners: Array<[number, number]> = [
+    [-halfW, -halfD],
+    [halfW, -halfD],
+    [-halfW, halfD],
+    [halfW, halfD],
+    [0, -halfD],
+    [0, halfD],
+    [-halfW, 0],
+    [halfW, 0],
+  ];
+  for (const [lx, lz] of corners) {
+    const wx = x + lx * cos + lz * sin;
+    const wz = z - lx * sin + lz * cos;
+    const hy = getTerrainHeight(wx, wz);
+    if (hy < minY) minY = hy;
+    if (hy > maxY) maxY = hy;
+  }
+
+  return {
+    centerY,
+    minY,
+    maxY,
+    normal: getTerrainNormal(x, z),
+  };
+}
+
+/**
+ * Seats an Object3D solidly onto terrain using its footprint sample.
+ */
+export function seatOnTerrain(
+  obj: THREE.Object3D,
+  x: number,
+  z: number,
+  halfW: number,
+  halfD: number,
+  rotY = 0,
+  sinkOffset = 0,
+): FootprintSample {
+  const fp = sampleFootprint(x, z, halfW, halfD, rotY);
+  obj.position.set(x, fp.centerY - sinkOffset, z);
+  obj.rotation.y = rotY;
+  return fp;
+}
+
+function distToSegment2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq)) : 0;
+  return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
+}
+
+/**
+ * Returns 0..1 clearing trail factor connecting tower stair base -> campfire, 4x4 bay,
+ * generator shed, overlook bench, and South logging road head.
+ */
+export function getCompoundTrailFactor(x: number, z: number): number {
+  if (Math.hypot(x, z) > 88) return 0;
+  const d = Math.min(
+    // Stair base -> campfire
+    distToSegment2D(x, z, -2.3, 14.5, COMPOUND_LAYOUT.campfire.x, COMPOUND_LAYOUT.campfire.z),
+    // Stair base -> jeep bay -> South logging road head
+    distToSegment2D(x, z, -2.3, 14.5, COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z),
+    distToSegment2D(x, z, COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z, 0, 62),
+    // Tower base -> generator shed
+    distToSegment2D(x, z, -4.0, 4.0, COMPOUND_LAYOUT.generatorShed.x, COMPOUND_LAYOUT.generatorShed.z),
+    // Generator shed -> overlook bench
+    distToSegment2D(x, z, COMPOUND_LAYOUT.generatorShed.x, COMPOUND_LAYOUT.generatorShed.z, COMPOUND_LAYOUT.overlookBench.x, COMPOUND_LAYOUT.overlookBench.z),
+    // Tower base -> outhouse
+    distToSegment2D(x, z, 3.0, 7.0, COMPOUND_LAYOUT.outhouse.x, COMPOUND_LAYOUT.outhouse.z),
+    // Clearing hint North toward lake overlook
+    distToSegment2D(x, z, 0, -4.5, 0, -34),
+  );
+  const edgeNoise = fbm2D(x * 0.14 + 2.2, z * 0.14 - 5.1, 2) * 0.65;
+  return 1 - smoothstep(1.35 + edgeNoise * 0.45, 3.25 + edgeNoise, d);
+}
+
 /**
  * Generates a 512x512 RGBA DataTexture terrain splat map covering the 2000x2000m world:
- * R = seamless logging road mask (soft gravel shoulder -> compacted dirt core)
+ * R = seamless logging road + clearing dirt trail mask
  * G = twin damp darker tire rut tracks down the road
  * B = natural moisture / gully drainage darkness
- * A = structure ground-contact clearing dirt pads (tower, cabin, radio shed)
+ * A = structure ground-contact clearing dirt pads (tower, cabin, radio shed, compound props)
  */
 function createTerrainSplatMap(): THREE.DataTexture {
   const size = 512;
@@ -217,7 +331,6 @@ function createTerrainSplatMap(): THREE.DataTexture {
   const half = WORLD_SIZE * 0.5;
 
   for (let iy = 0; iy < size; iy++) {
-    // Match UV convention in terrainShader.ts (v=1 -> -Z North, v=0 -> +Z South)
     const v = iy / (size - 1);
     const z = half - v * WORLD_SIZE;
 
@@ -228,21 +341,20 @@ function createTerrainSplatMap(): THREE.DataTexture {
       const rq = queryRoad(x, z);
       const nEdge = fbm2D(x * 0.09 + 4.1, z * 0.09 - 2.3, 2) * 1.15;
 
-      // Fade road smoothly at its northern trailhead clearing (z ~ 56..86)
-      const startFade = smoothstep(54, 82, z);
+      const startFade = smoothstep(50, 78, z);
       const roadW = ROAD_HALF_WIDTH + nEdge;
-      const roadAmt = rq.distance < roadW + 3.2
+      const roadOnly = rq.distance < roadW + 3.2
         ? (1 - smoothstep(roadW * 0.42, roadW + 2.8, rq.distance)) * startFade
         : 0;
+      const trailAmt = getCompoundTrailFactor(x, z) * 0.78;
+      const roadAmt = Math.max(roadOnly, trailAmt);
 
-      // Twin wheel ruts offset ±1.65m from spline center
       let rutAmt = 0;
-      if (roadAmt > 0.25) {
+      if (roadOnly > 0.25) {
         const rutDist = Math.abs(Math.abs(rq.signedOffset) - 1.65);
         rutAmt = (1 - smoothstep(0.32, 1.05, rutDist)) * startFade;
       }
 
-      // Moisture & drainage accumulation near shore hollows and valleys
       const elev = getTerrainHeight(x, z);
       const moNoise = fbm2D(x * 0.0085 - 3.7, z * 0.0085 + 6.4, 3) * 0.5 + 0.5;
       const lakeNorm = getLakeNormalizedDistance(x, z);
@@ -250,12 +362,19 @@ function createTerrainSplatMap(): THREE.DataTexture {
       const hollowMoist = smoothstep(0.45, 0.85, moNoise) * (1 - smoothstep(35, 110, elev));
       const moist = Math.max(shoreMoist * 0.65, hollowMoist * 0.72);
 
-      // Ground contact dirt/gravel pads under tower, cabin, and radio shed
       const dTower = Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z);
+      const dFire = Math.hypot(x - COMPOUND_LAYOUT.campfire.x, z - COMPOUND_LAYOUT.campfire.z);
+      const dGen = Math.hypot(x - COMPOUND_LAYOUT.generatorShed.x, z - COMPOUND_LAYOUT.generatorShed.z);
+      const dOut = Math.hypot(x - COMPOUND_LAYOUT.outhouse.x, z - COMPOUND_LAYOUT.outhouse.z);
+      const dJeep = Math.hypot(x - COMPOUND_LAYOUT.jeepBay.x, z - COMPOUND_LAYOUT.jeepBay.z);
       const dCabin = Math.hypot(x - LANDMARKS.cabin.x, z - LANDMARKS.cabin.z);
       const dRadio = Math.hypot(x - LANDMARKS.radioTower.x, z - LANDMARKS.radioTower.z);
       const pad = Math.max(
-        1 - smoothstep(5.5, 15.5, dTower),
+        1 - smoothstep(5.5, 14.5, dTower),
+        (1 - smoothstep(1.4, 3.8, dFire)) * 0.9,
+        (1 - smoothstep(2.4, 5.2, dGen)) * 0.85,
+        (1 - smoothstep(1.1, 3.0, dOut)) * 0.78,
+        (1 - smoothstep(2.2, 5.2, dJeep)) * 0.72,
         1 - smoothstep(6.0, 15.5, dCabin),
         1 - smoothstep(7.5, 18.0, dRadio),
       );
@@ -274,6 +393,83 @@ function createTerrainSplatMap(): THREE.DataTexture {
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates a 512x512 RGBA DataTexture packing EXACT 16-bit terrain height + grass mask
+ * across the entire 2000x2000m world (no WebGL float-linear extension needed!):
+ *   R = height high byte, G = height low byte (decoded over [-12m, 260m] -> ~4mm precision!)
+ *   B = grass density mask (0 = excluded: water, road, trails, pads, steep cliffs, treeline)
+ *   A = dry/golden meadow tint variation
+ */
+export function createWorldHeightMaskTexture(): THREE.DataTexture {
+  const size = 512;
+  const data = new Uint8Array(size * size * 4);
+  const half = WORLD_SIZE * 0.5;
+  const minH = -12.0;
+  const rangeH = 272.0;
+  const tmpN = new THREE.Vector3();
+
+  for (let iz = 0; iz < size; iz++) {
+    const z = -half + (iz / (size - 1)) * WORLD_SIZE;
+    for (let ix = 0; ix < size; ix++) {
+      const x = -half + (ix / (size - 1)) * WORLD_SIZE;
+      const h = getTerrainHeight(x, z);
+      const normH = Math.max(0, Math.min(1, (h - minH) / rangeH));
+      const h16 = Math.round(normH * 65535);
+      const hi = (h16 >> 8) & 0xff;
+      const lo = h16 & 0xff;
+
+      getTerrainNormal(x, z, tmpN);
+      const lakeNorm = getLakeNormalizedDistance(x, z);
+      const rq = queryRoad(x, z);
+      const trail = getCompoundTrailFactor(x, z);
+
+      let mask = 1.0;
+      // Keep out of lake & wet shoreline band
+      mask *= smoothstep(1.02, 1.13, lakeNorm);
+      mask *= smoothstep(WATER_LEVEL + 0.55, WATER_LEVEL + 1.8, h);
+      // Keep off steep rocky cliffs & alpine peaks
+      mask *= smoothstep(0.68, 0.88, tmpN.y);
+      mask *= 1 - smoothstep(115, 165, h);
+      // Keep off South logging road & compound dirt trails
+      if (rq.distance < ROAD_HALF_WIDTH + 3.0 && z > 48) {
+        mask *= smoothstep(ROAD_HALF_WIDTH - 0.8, ROAD_HALF_WIDTH + 2.4, rq.distance);
+      }
+      mask *= 1 - smoothstep(0.28, 0.65, trail);
+
+      // Keep cleanly outside building/structure footprints & stair landing
+      const inTower = Math.abs(x - TOWER_POS.x) < 5.0 && Math.abs(z - TOWER_POS.z) < 5.0;
+      const inStairs = x > -3.8 && x < 3.4 && z > 3.8 && z < 15.8;
+      const inGen = Math.hypot(x - COMPOUND_LAYOUT.generatorShed.x, z - COMPOUND_LAYOUT.generatorShed.z) < 4.2;
+      const inOut = Math.hypot(x - COMPOUND_LAYOUT.outhouse.x, z - COMPOUND_LAYOUT.outhouse.z) < 2.2;
+      const inFire = Math.hypot(x - COMPOUND_LAYOUT.campfire.x, z - COMPOUND_LAYOUT.campfire.z) < 2.5;
+      const inWood = Math.hypot(x - COMPOUND_LAYOUT.woodpile.x, z - COMPOUND_LAYOUT.woodpile.z) < 2.0;
+      const inCrate = Math.hypot(x - COMPOUND_LAYOUT.crate.x, z - COMPOUND_LAYOUT.crate.z) < 1.3;
+      const inCabin = Math.hypot(x - LANDMARKS.cabin.x, z - LANDMARKS.cabin.z) < 8.5;
+      const inRadio = Math.hypot(x - LANDMARKS.radioTower.x, z - LANDMARKS.radioTower.z) < 10.5;
+      if (inTower || inStairs || inGen || inOut || inFire || inWood || inCrate || inCabin || inRadio) {
+        mask = 0;
+      }
+
+      const dryTint = fbm2D(x * 0.022 + 5.1, z * 0.022 - 3.7, 3) * 0.5 + 0.5;
+
+      const idx = (iz * size + ix) * 4;
+      data[idx] = hi;
+      data[idx + 1] = lo;
+      data[idx + 2] = Math.round(Math.max(0, Math.min(1, mask)) * 255);
+      data[idx + 3] = Math.round(Math.max(0, Math.min(1, dryTint)) * 255);
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.NearestFilter; // Manual bilinear decode in GLSL preserves exact 16-bit height!
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return tex;
 }

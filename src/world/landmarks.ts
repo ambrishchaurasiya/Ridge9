@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import { createTriplanarRockMaterial } from '../shaders/triplanarRockShader';
+import type { ShelterBox, SpatialColliderGrid } from './colliders';
 import { LANDMARKS, WATER_LEVEL } from './constants';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
-import { getRoadPoints, getTerrainHeight } from './terrain';
+import { getRoadPoints, getTerrainHeight, sampleFootprint } from './terrain';
 
 export type BeaconMode = 'normal' | 'fault' | 'sos';
 
 export interface LandmarksBundle {
   group: THREE.Group;
+  roofShelters: ShelterBox[];
   update: (elapsedTime: number, beaconScale?: number) => void;
   setCabinVisible: (visible: boolean) => void;
   setCabinWindowRed: (red: boolean) => void;
@@ -115,9 +117,13 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): CabinResult 
   cabinWindowHalo.position.set(0, 2.8, 6.2);
   structureGroup.add(cabinWindowHalo);
 
-  // Ground-contact weathered stone foundation buried into shoreline pad (remains when cabin vanishes!)
-  const foundation = new THREE.Mesh(new THREE.BoxGeometry(10.8, 2.2, 8.2), stoneMat);
-  foundation.position.set(0, -0.5, 0);
+  // Ground-contact weathered stone foundation buried safely past minY - 0.9m (zero floating downhill corner!)
+  const cabinFp = sampleFootprint(baseX, baseZ, 5.8, 5.0);
+  const fBot = cabinFp.minY - groundY - 0.95;
+  const fTop = 0.68;
+  const fH = fTop - fBot;
+  const foundation = new THREE.Mesh(new THREE.BoxGeometry(10.6, fH, 8.6), stoneMat);
+  foundation.position.set(0, fBot + fH * 0.5, -0.2);
   foundation.receiveShadow = true;
   foundation.castShadow = true;
   cabin.add(foundation);
@@ -189,14 +195,21 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): CabinResult 
   porchRoof.rotation.x = 0.2;
   structureGroup.add(porchRoof);
 
-  // Warmly lit door & windows
-  const door = new THREE.Mesh(
-    new THREE.BoxGeometry(1.45, 2.5, 0.16),
-    new THREE.MeshStandardMaterial({ color: 0x3b281c, roughness: 0.9 }),
+  // Recessed door, framed windows with shutters & sills, and porch steps
+  const doorRecess = new THREE.Mesh(
+    new THREE.BoxGeometry(1.56, 2.58, 0.14),
+    new THREE.MeshStandardMaterial({ color: 0x161210, roughness: 1.0 }),
   );
-  door.position.set(0, 2.05, 3.22);
+  doorRecess.position.set(0, 2.02, 3.21);
+  structureGroup.add(doorRecess);
+  const door = new THREE.Mesh(
+    new THREE.BoxGeometry(1.36, 2.42, 0.16),
+    new THREE.MeshStandardMaterial({ color: 0x42291b, roughness: 0.9 }),
+  );
+  door.position.set(0, 2.0, 3.24);
   structureGroup.add(door);
 
+  const shutterMat = new THREE.MeshStandardMaterial({ color: 0x2f4338, roughness: 0.85 });
   for (const wx of [-3.0, 3.0]) {
     const frame = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.55, 0.18), trimMat);
     frame.position.set(wx, 2.75, 3.22);
@@ -209,6 +222,24 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): CabinResult 
     const mullionV = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.28, 0.23), trimMat);
     mullionV.position.set(wx, 2.75, 3.24);
     structureGroup.add(mullionV);
+
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.14, 0.34), trimMat);
+    sill.position.set(wx, 1.98, 3.30);
+    structureGroup.add(sill);
+
+    for (const shSide of [-1, 1]) {
+      const shutter = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.52, 0.08), shutterMat);
+      shutter.position.set(wx + shSide * 1.26, 2.75, 3.24);
+      structureGroup.add(shutter);
+    }
+  }
+
+  // Wooden front porch steps leading down toward dock
+  for (let st = 0; st < 2; st++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.26, 0.55), dockMat);
+    step.position.set(0, 0.42 - st * 0.28, 6.0 + st * 0.52);
+    step.receiveShadow = true;
+    structureGroup.add(step);
   }
 
   for (const sx of [-5.03, 5.03]) {
@@ -310,9 +341,14 @@ function createEastRidgeRadioTower(textures: ProceduralTextureLibrary): RadioTow
     metalness: 0.04,
   });
 
-  // Ground-weathered concrete footing slab
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(16, 4.0, 16), concreteMat);
-  pad.position.set(0, -1.6, 0);
+  // Ground-weathered concrete footing slab buried safely past minY - 0.95m
+  const radioFp = sampleFootprint(baseX, baseZ, 8.8, 8.8);
+  const rPadBot = radioFp.minY - groundY - 0.95;
+  const rPadTop = 0.4;
+  const rPadH = rPadTop - rPadBot;
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(16, rPadH, 16), concreteMat);
+  pad.position.set(0, rPadBot + rPadH * 0.5, 0);
+  pad.receiveShadow = true;
   group.add(pad);
 
   // Subtle dirt/moss contact apron at pad base
@@ -323,13 +359,54 @@ function createEastRidgeRadioTower(textures: ProceduralTextureLibrary): RadioTow
   apron.position.set(0, 0.12, 0);
   group.add(apron);
 
-  // Ribbed galvanized steel equipment shed
-  const shed = new THREE.Mesh(new THREE.BoxGeometry(6.8, 3.8, 4.8), shedMat);
-  shed.position.set(-4.2, 2.2, 4.5);
-  group.add(shed);
-  const shedRoof = new THREE.Mesh(new THREE.BoxGeometry(7.3, 0.35, 5.4), steelMat);
-  shedRoof.position.set(-4.2, 4.2, 4.5);
-  group.add(shedRoof);
+  // Detailed gabled galvanized steel equipment shed
+  const shedGroup = new THREE.Group();
+  shedGroup.position.set(-4.2, rPadTop, 4.5);
+  const shed = new THREE.Mesh(new THREE.BoxGeometry(6.8, 3.6, 4.8), shedMat);
+  shed.position.set(0, 1.8, 0);
+  shed.castShadow = true;
+  shed.receiveShadow = true;
+  shedGroup.add(shed);
+
+  for (const cx of [-3.4, 3.4]) {
+    for (const cz of [-2.4, 2.4]) {
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.64, 0.22), steelMat);
+      trim.position.set(cx, 1.82, cz);
+      shedGroup.add(trim);
+    }
+  }
+  const sPitch = 0.34;
+  const sSlopeLen = 3.45;
+  for (const side of [-1, 1]) {
+    const rPanel = new THREE.Mesh(new THREE.BoxGeometry(7.9, 0.22, sSlopeLen), steelMat);
+    rPanel.position.set(0, 4.18, side * 1.48);
+    rPanel.rotation.x = side * sPitch;
+    rPanel.castShadow = true;
+    shedGroup.add(rPanel);
+  }
+  const sRidge = new THREE.Mesh(new THREE.BoxGeometry(8.05, 0.24, 0.32), steelMat);
+  sRidge.position.set(0, 4.78, 0);
+  shedGroup.add(sRidge);
+
+  const sDoorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.65, 2.55, 0.16), steelMat);
+  sDoorFrame.position.set(-0.6, 1.28, 2.42);
+  shedGroup.add(sDoorFrame);
+  const sDoor = new THREE.Mesh(new THREE.BoxGeometry(1.38, 2.38, 0.18), new THREE.MeshStandardMaterial({ color: 0x3b454b, roughness: 0.72, metalness: 0.45 }));
+  sDoor.position.set(-0.6, 1.20, 2.44);
+  shedGroup.add(sDoor);
+  const sVent = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.9, 0.16), steelMat);
+  sVent.position.set(1.7, 2.2, 2.42);
+  shedGroup.add(sVent);
+  const sPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 5.2, 10), steelMat);
+  sPipe.position.set(2.3, 2.6, -1.6);
+  shedGroup.add(sPipe);
+  const sStep = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.22, 0.85), concreteMat);
+  sStep.position.set(-0.6, 0.08, 2.95);
+  shedGroup.add(sStep);
+  const sBulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.8, 1.35, 0.75) }));
+  sBulb.position.set(-0.6, 2.75, 2.62);
+  shedGroup.add(sBulb);
+  group.add(shedGroup);
 
   // 48m tall red-and-white tapered lattice mast
   const sections = 6;
@@ -645,7 +722,10 @@ function createWestCliffOverhang(textures: ProceduralTextureLibrary): THREE.Grou
   return group;
 }
 
-export function createLandmarks(textures: ProceduralTextureLibrary): LandmarksBundle {
+export function createLandmarks(
+  textures: ProceduralTextureLibrary,
+  colliderGrid?: SpatialColliderGrid,
+): LandmarksBundle {
   const group = new THREE.Group();
   group.name = 'ValleyLandmarks';
 
@@ -655,6 +735,22 @@ export function createLandmarks(textures: ProceduralTextureLibrary): LandmarksBu
   const cliff = createWestCliffOverhang(textures);
 
   group.add(cabin.group, radio.group, road, cliff);
+
+  // Register solid building & tower base colliders for walking & driving
+  const cx = LANDMARKS.cabin.x;
+  const cz = LANDMARKS.cabin.z;
+  const cy = getTerrainHeight(cx, cz);
+  colliderGrid?.addBox(cx - 5.3, cx + 5.3, cz - 4.2, cz + 5.7);
+
+  const rx = LANDMARKS.radioTower.x;
+  const rz = LANDMARKS.radioTower.z;
+  const ry = getTerrainHeight(rx, rz);
+  colliderGrid?.addBox(rx - 8.2, rx + 8.2, rz - 8.2, rz + 8.2);
+
+  const roofShelters: ShelterBox[] = [
+    { minX: cx - 5.9, maxX: cx + 5.9, minY: cy - 0.5, maxY: cy + 7.5, minZ: cz - 4.8, maxZ: cz + 6.2 },
+    { minX: rx - 8.4, maxX: rx - 0.1, minY: ry - 0.5, maxY: ry + 5.5, minZ: rz + 1.4, maxZ: rz + 7.6 },
+  ];
 
   let beaconMode: BeaconMode = 'normal';
   let cabinWindowRed = false;
@@ -669,6 +765,7 @@ export function createLandmarks(textures: ProceduralTextureLibrary): LandmarksBu
 
   return {
     group,
+    roofShelters,
     setCabinVisible(visible: boolean) {
       cabin.structureGroup.visible = visible;
     },

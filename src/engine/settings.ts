@@ -21,6 +21,7 @@ export interface QualityPresetSpec {
   reflectionsEnabled: boolean;
   reflectionScale: number;
   rainDropCount: number;
+  grassCount: number;
   weatherEffectsEnabled: boolean;
 }
 
@@ -35,6 +36,7 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     reflectionsEnabled: false,
     reflectionScale: 0.25,
     rainDropCount: 500,
+    grassCount: 2500,
     weatherEffectsEnabled: true,
   },
   medium: {
@@ -47,6 +49,7 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     reflectionsEnabled: true,
     reflectionScale: 0.40,
     rainDropCount: 900,
+    grassCount: 6000,
     weatherEffectsEnabled: true,
   },
   high: {
@@ -59,6 +62,7 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     reflectionsEnabled: true,
     reflectionScale: 0.65,
     rainDropCount: 1400,
+    grassCount: 10000,
     weatherEffectsEnabled: true,
   },
   ultra: {
@@ -71,6 +75,7 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     reflectionsEnabled: true,
     reflectionScale: 0.75,
     rainDropCount: 1600,
+    grassCount: 14000,
     weatherEffectsEnabled: true,
   },
 };

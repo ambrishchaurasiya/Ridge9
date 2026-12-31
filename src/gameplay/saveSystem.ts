@@ -26,6 +26,13 @@ export interface SaveGameData {
   surgeGreen: boolean;
   doorOpen: boolean;
   groundFireLit: boolean;
+  vehicle?: {
+    x: number;
+    z: number;
+    heading: number;
+    headlightsOn: boolean;
+    inVehicle: boolean;
+  };
   tutorialStepsDone?: {
     walkedOutside: boolean;
     scannedOrDescended: boolean;

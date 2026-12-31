@@ -323,6 +323,12 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       col.castShadow = true;
       col.receiveShadow = true;
       group.add(col);
+      // Weathered concrete footing pier embedded firmly past terrain
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.35, 0.56), concreteMat);
+      pier.position.set(sx, tGroundLocal - 0.35, sz);
+      pier.castShadow = true;
+      pier.receiveShadow = true;
+      group.add(pier);
     }
   }
 
@@ -769,9 +775,19 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   const pendantRod = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.36, 6), steelMat);
   pendantRod.position.set(0, -0.18, 0);
   pendantPivot.add(pendantRod);
-  const pendantShade = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.16, 12, 1, true), steelMat);
+  const greenEnamelMat = new THREE.MeshStandardMaterial({
+    color: 0x265c3a,
+    roughness: 0.34,
+    metalness: 0.25,
+    side: THREE.DoubleSide,
+  });
+  const pendantShade = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.16, 16, 1, true), greenEnamelMat);
   pendantShade.position.set(0, -0.36, 0);
   pendantPivot.add(pendantShade);
+  const pendantRim = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.012, 8, 20), steelMat);
+  pendantRim.rotation.x = Math.PI / 2;
+  pendantRim.position.set(0, -0.44, 0);
+  pendantPivot.add(pendantRim);
   const pendantBulbMat = new THREE.MeshBasicMaterial({ color: 0xffe4ad });
   const pendantBulb = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), pendantBulbMat);
   pendantBulb.position.set(0, -0.40, 0);
@@ -1020,89 +1036,302 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   group.add(alidadeGroup);
 
   // ---------------------------------------------------------------------------
-  // 8. Wood-Burning Cast-Iron Stove + Hearth + Flue Pipe + Ember Slit (SE corner)
+  // 8. Wood-Burning Cast-Iron Stove + Hearth + Glowing Embers + Split Logs (SE corner)
   // ---------------------------------------------------------------------------
   const stoveGroup = new THREE.Group();
   stoveGroup.position.set(1.82, 0, 1.56);
 
-  const hearth = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.05, 0.86), concreteMat);
-  hearth.position.y = 0.025;
+  const hearth = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.055, 0.92), concreteMat);
+  hearth.position.y = 0.027;
   hearth.receiveShadow = true;
   stoveGroup.add(hearth);
 
-  const stoveBody = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.68, 0.54), ironMat));
+  const stoveBody = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.68, 0.56), ironMat));
   stoveBody.position.y = 0.42;
   stoveBody.castShadow = true;
   stoveBody.receiveShadow = true;
   stoveGroup.add(stoveBody);
 
-  for (const lx of [-0.22, 0.22]) {
-    for (const lz of [-0.2, 0.2]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.06), ironMat);
+  // Subtle top lip & damper collar
+  const stoveTop = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.05, 0.62), ironMat);
+  stoveTop.position.y = 0.77;
+  stoveGroup.add(stoveTop);
+
+  for (const lx of [-0.23, 0.23]) {
+    for (const lz of [-0.21, 0.21]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.14, 0.065), ironMat);
       leg.position.set(lx, 0.09, lz);
       stoveGroup.add(leg);
     }
   }
-  // Vertical flue stovepipe reaching straight into ceiling
   const flue = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 2.15, 12), ironMat);
   flue.position.y = 1.82;
   flue.castShadow = true;
   stoveGroup.add(flue);
 
-  // Faint warm glowing ember slit inside stove door
-  const stoveEmberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.8, 0.55, 0.12) });
-  const emberSlit = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.06), stoveEmberMat);
-  emberSlit.position.set(-0.282, 0.42, 0);
+  // Framed glass firebox window showing glowing orange embers & split charred logs!
+  const doorBezel = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.34, 0.36), ironMat);
+  doorBezel.position.set(-0.295, 0.43, 0);
+  stoveGroup.add(doorBezel);
+  const stoveEmberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.72, 0.14) });
+  const emberSlit = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.22), stoveEmberMat);
+  emberSlit.position.set(-0.317, 0.43, 0);
   emberSlit.rotation.y = -Math.PI / 2;
   stoveGroup.add(emberSlit);
+  // Dark charred log bars inside stove window for realistic depth
+  for (let lb = 0; lb < 2; lb++) {
+    const innerLog = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.035, 0.24, 6), ironMat);
+    innerLog.position.set(-0.318, 0.39 + lb * 0.055, (lb - 0.5) * 0.05);
+    innerLog.rotation.x = Math.PI * 0.46 + (lb - 0.5) * 0.3;
+    stoveGroup.add(innerLog);
+  }
+  // Soft dancing warm hearth bounce light onto floor & rug (tight 3.2m radius — zero wall bleed!)
+  const stoveGlowLight = new THREE.PointLight(0xff7824, 1.35, 3.2, 2.2);
+  stoveGlowLight.position.set(-0.46, 0.44, 0);
+  stoveGroup.add(stoveGlowLight);
 
-  // Firewood basket beside stove
-  const woodBasket = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.34), timberDark);
-  woodBasket.position.set(-0.22, 0.20, -0.58);
+  // Firewood basket with individual split logs beside stove
+  const woodBasket = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.28, 0.34), timberDark);
+  woodBasket.position.set(-0.22, 0.17, -0.58);
   woodBasket.castShadow = true;
   stoveGroup.add(woodBasket);
+  for (let sl = 0; sl < 3; sl++) {
+    const sLog = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.36, 7), timberMid);
+    sLog.rotation.z = Math.PI / 2;
+    sLog.position.set(-0.22, 0.32 + (sl % 2) * 0.05, -0.66 + sl * 0.08);
+    stoveGroup.add(sLog);
+  }
   group.add(stoveGroup);
 
   // ---------------------------------------------------------------------------
-  // 9. Wooden Sleeping Cot / Bunk with Olive Wool Blanket & Pillow (West side)
+  // 9. High-Detail Sculpted Iron-Frame Bed / Cot + Plaid Blanket + Puffy Pillow + Woven Rug
   // ---------------------------------------------------------------------------
-  const cotGroup = new THREE.Group();
-  cotGroup.position.set(-1.88, 0, 0.22);
-
-  const cotFrame = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.12, 1.92), timberDark));
-  cotFrame.position.y = 0.38;
-  cotFrame.castShadow = true;
-  cotFrame.receiveShadow = true;
-  cotGroup.add(cotFrame);
-  for (const lx of [-0.36, 0.36]) {
-    for (const lz of [-0.88, 0.88]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.38, 0.07), timberDark);
-      leg.position.set(lx, 0.19, lz);
-      leg.castShadow = true;
-      cotGroup.add(leg);
+  const plaidCanvas = document.createElement('canvas');
+  plaidCanvas.width = 256;
+  plaidCanvas.height = 256;
+  const pCtx = plaidCanvas.getContext('2d');
+  if (pCtx) {
+    pCtx.fillStyle = '#3f523a'; // Deep forestry olive base
+    pCtx.fillRect(0, 0, 256, 256);
+    pCtx.fillStyle = 'rgba(138, 42, 34, 0.55)'; // Warm burgundy plaid stripes
+    for (let i = 0; i < 256; i += 64) {
+      pCtx.fillRect(i, 0, 14, 256);
+      pCtx.fillRect(0, i, 256, 14);
+    }
+    pCtx.fillStyle = 'rgba(220, 185, 118, 0.42)'; // Cream/gold thin cross-threads
+    for (let i = 28; i < 256; i += 64) {
+      pCtx.fillRect(i, 0, 4, 256);
+      pCtx.fillRect(0, i, 256, 4);
     }
   }
-  const mattress = new THREE.Mesh(
-    new THREE.BoxGeometry(0.78, 0.16, 1.84),
-    new THREE.MeshStandardMaterial({ color: 0xc2b8a4, roughness: 0.96 }),
+  const plaidTex = new THREE.CanvasTexture(plaidCanvas);
+  plaidTex.colorSpace = THREE.SRGBColorSpace;
+  plaidTex.wrapS = THREE.RepeatWrapping;
+  plaidTex.wrapT = THREE.RepeatWrapping;
+  plaidTex.repeat.set(2, 2.6);
+
+  const rugCanvas = document.createElement('canvas');
+  rugCanvas.width = 256;
+  rugCanvas.height = 384;
+  const rCtx = rugCanvas.getContext('2d');
+  if (rCtx) {
+    rCtx.fillStyle = '#6e3628';
+    rCtx.fillRect(0, 0, 256, 384);
+    rCtx.strokeStyle = '#d4b580';
+    rCtx.lineWidth = 10;
+    rCtx.strokeRect(18, 18, 220, 348);
+    rCtx.fillStyle = '#2d4438';
+    rCtx.fillRect(42, 42, 172, 300);
+    rCtx.fillStyle = '#c98842';
+    rCtx.beginPath();
+    rCtx.moveTo(128, 96);
+    rCtx.lineTo(186, 192);
+    rCtx.lineTo(128, 288);
+    rCtx.lineTo(70, 192);
+    rCtx.closePath();
+    rCtx.fill();
+    rCtx.fillStyle = '#efe2c8';
+    rCtx.beginPath();
+    rCtx.moveTo(128, 146);
+    rCtx.lineTo(156, 192);
+    rCtx.lineTo(128, 238);
+    rCtx.lineTo(100, 192);
+    rCtx.closePath();
+    rCtx.fill();
+  }
+  const rugTex = new THREE.CanvasTexture(rugCanvas);
+  rugTex.colorSpace = THREE.SRGBColorSpace;
+
+  // Woven patterned floor rug beneath sleeping cot & cabin center
+  const floorRug = new THREE.Mesh(
+    new THREE.BoxGeometry(1.55, 0.016, 2.18),
+    new THREE.MeshStandardMaterial({ map: rugTex, roughness: 0.96, metalness: 0.0 }),
   );
-  mattress.position.y = 0.50;
+  floorRug.position.set(-1.32, 0.008, 0.22);
+  floorRug.receiveShadow = true;
+  group.add(floorRug);
+
+  // Subtle beveled wood baseboards along knee walls
+  for (const [bx, bz, bw, bd] of [
+    [0, -wallHalf + 0.07, 4.86, 0.06],
+    [-wallHalf + 0.07, 0, 0.06, 4.86],
+    [wallHalf - 0.07, 0, 0.06, 4.86],
+    [-1.56, wallHalf - 0.07, 1.78, 0.06],
+    [1.56, wallHalf - 0.07, 1.78, 0.06],
+  ]) {
+    const bb = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.11, bd), timberDark);
+    bb.position.set(bx, 0.055, bz);
+    group.add(bb);
+  }
+
+  // Framed topographic valley poster on lower SW solid knee wall beside cot
+  const posterCanvas = document.createElement('canvas');
+  posterCanvas.width = 256;
+  posterCanvas.height = 192;
+  const ptCtx = posterCanvas.getContext('2d');
+  if (ptCtx) {
+    ptCtx.fillStyle = '#e7dec9';
+    ptCtx.fillRect(0, 0, 256, 192);
+    ptCtx.strokeStyle = '#6f8564';
+    ptCtx.lineWidth = 2;
+    for (let r = 18; r < 110; r += 14) {
+      ptCtx.beginPath();
+      ptCtx.ellipse(128, 98, r * 1.1, r * 0.72, 0.2, 0, Math.PI * 2);
+      ptCtx.stroke();
+    }
+    ptCtx.fillStyle = '#5a8298';
+    ptCtx.beginPath();
+    ptCtx.ellipse(128, 98, 28, 16, -0.1, 0, Math.PI * 2);
+    ptCtx.fill();
+    ptCtx.fillStyle = '#2e261d';
+    ptCtx.font = 'bold 14px monospace';
+    ptCtx.fillText('RIDGE 9 • SECTOR TOPO', 38, 174);
+  }
+  const posterTex = new THREE.CanvasTexture(posterCanvas);
+  posterTex.colorSpace = THREE.SRGBColorSpace;
+  const posterFrame = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.44, 0.58), timberDark);
+  posterFrame.position.set(-wallHalf + 0.08, 0.58, -1.42);
+  const posterFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.52, 0.38),
+    new THREE.MeshStandardMaterial({ map: posterTex, roughness: 0.88 }),
+  );
+  posterFace.position.set(-wallHalf + 0.105, 0.58, -1.42);
+  posterFace.rotation.y = Math.PI / 2;
+  group.add(posterFrame, posterFace);
+
+  const cotGroup = new THREE.Group();
+  cotGroup.name = 'SculptedIronCot';
+  cotGroup.position.set(-1.88, 0, 0.22);
+
+  // Tubular dark-iron bed frame rails, headboard/footboard arcs, legs & diagonal braces
+  const ironFrameMat = new THREE.MeshStandardMaterial({ color: 0x26292c, roughness: 0.56, metalness: 0.68 });
+  for (const lx of [-0.39, 0.39]) {
+    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 1.92, 10), ironFrameMat);
+    rail.rotation.x = Math.PI / 2;
+    rail.position.set(lx, 0.36, 0);
+    rail.castShadow = true;
+    cotGroup.add(rail);
+    for (const lz of [-0.90, 0.90]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.022, lz < 0 ? 0.82 : 0.58, 10), ironFrameMat);
+      leg.position.set(lx, (lz < 0 ? 0.82 : 0.58) * 0.5, lz);
+      leg.castShadow = true;
+      cotGroup.add(leg);
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), brassMat);
+      cap.position.set(lx, lz < 0 ? 0.83 : 0.59, lz);
+      cotGroup.add(cap);
+    }
+    // Diagonal side leg brace
+    addTimberBeam(cotGroup, new THREE.Vector3(lx, 0.12, -0.88), new THREE.Vector3(lx, 0.34, -0.45), 0.026, 0.026, ironFrameMat, false);
+    addTimberBeam(cotGroup, new THREE.Vector3(lx, 0.12, 0.88), new THREE.Vector3(lx, 0.34, 0.45), 0.026, 0.026, ironFrameMat, false);
+  }
+  // Curved headboard & footboard cross-bars
+  for (const [fz, fy] of [[-0.90, 0.72], [-0.90, 0.50], [0.90, 0.50]]) {
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.78, 8), ironFrameMat);
+    bar.rotation.z = Math.PI / 2;
+    bar.position.set(0, fy, fz);
+    cotGroup.add(bar);
+  }
+
+  // Stretched olive canvas base under mattress
+  const canvasBase = registerOcc(new THREE.Mesh(
+    new THREE.BoxGeometry(0.78, 0.04, 1.80),
+    new THREE.MeshStandardMaterial({ color: 0x5c5848, roughness: 0.98 }),
+  ));
+  canvasBase.position.y = 0.36;
+  cotGroup.add(canvasBase);
+
+  // Sculpted rounded/beveled mattress (smooth soft pillow-top profile!)
+  const mattGeo = new THREE.BoxGeometry(0.76, 0.16, 1.78, 6, 4, 10);
+  const mPos = mattGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < mPos.count; i++) {
+    const vx = mPos.getX(i);
+    const vy = mPos.getY(i);
+    const vz = mPos.getZ(i);
+    const ex = Math.abs(vx) / 0.38;
+    const ez = Math.abs(vz) / 0.89;
+    const round = Math.max(0, (ex * ex + ez * ez) - 0.85) * 0.045;
+    if (vy > 0) mPos.setY(i, vy - round + (1 - ex * ex) * 0.018);
+  }
+  mattGeo.computeVertexNormals();
+  const mattress = new THREE.Mesh(
+    mattGeo,
+    new THREE.MeshStandardMaterial({ color: 0xded6c5, roughness: 0.95 }),
+  );
+  mattress.position.y = 0.455;
+  mattress.castShadow = true;
   mattress.receiveShadow = true;
   cotGroup.add(mattress);
-  const blanket = new THREE.Mesh(
-    new THREE.BoxGeometry(0.80, 0.18, 1.24),
-    new THREE.MeshStandardMaterial({ color: 0x45523b, roughness: 0.94 }),
-  );
-  blanket.position.set(0, 0.51, 0.28);
+
+  // Layered draped woven plaid wool blanket (soft sculpted edges + slight overhang drape!)
+  const blGeo = new THREE.BoxGeometry(0.84, 0.06, 1.24, 10, 2, 12);
+  const bPos = blGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < bPos.count; i++) {
+    const vx = bPos.getX(i);
+    const vy = bPos.getY(i);
+    const vz = bPos.getZ(i);
+    const sideDrape = Math.pow(Math.abs(vx) / 0.42, 4.0) * 0.11;
+    const wrinkle = Math.sin(vz * 8.0 + vx * 5.0) * 0.008;
+    bPos.setY(i, vy - sideDrape + wrinkle);
+  }
+  blGeo.computeVertexNormals();
+  const blanketMat = new THREE.MeshStandardMaterial({ map: plaidTex, roughness: 0.92, metalness: 0.0 });
+  const blanket = new THREE.Mesh(blGeo, blanketMat);
+  blanket.position.set(0.01, 0.545, 0.25);
   blanket.castShadow = true;
   blanket.receiveShadow = true;
   cotGroup.add(blanket);
+
+  // Asymmetric folded-back blanket cuff revealing crisp cream sheet underneath
+  const cuffGeo = new THREE.CylinderGeometry(0.042, 0.042, 0.82, 10);
+  cuffGeo.rotateZ(Math.PI / 2);
+  const cuff = new THREE.Mesh(cuffGeo, new THREE.MeshStandardMaterial({ color: 0xeae4d6, roughness: 0.96 }));
+  cuff.position.set(0.0, 0.555, -0.36);
+  cuff.rotation.y = 0.08;
+  cotGroup.add(cuff);
+
+  // Puffy curved pillow with subtle central head crease!
+  const pilGeo = new THREE.SphereGeometry(0.28, 16, 12);
+  pilGeo.scale(1.12, 0.34, 0.72);
+  const pPos = pilGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pPos.count; i++) {
+    const vx = pPos.getX(i);
+    const vy = pPos.getY(i);
+    const vz = pPos.getZ(i);
+    if (vy > 0) {
+      const dent = Math.exp(-(vx * vx * 16 + vz * vz * 22)) * 0.032;
+      pPos.setY(i, vy - dent);
+    }
+  }
+  pilGeo.computeVertexNormals();
   const pillow = new THREE.Mesh(
-    new THREE.BoxGeometry(0.56, 0.12, 0.36),
-    new THREE.MeshStandardMaterial({ color: 0xe6dfd2, roughness: 0.95 }),
+    pilGeo,
+    new THREE.MeshStandardMaterial({ color: 0xf1ebe0, roughness: 0.94 }),
   );
-  pillow.position.set(0, 0.62, -0.66);
+  pillow.position.set(0, 0.59, -0.62);
+  pillow.rotation.x = 0.14;
+  pillow.rotation.y = -0.05;
   pillow.castShadow = true;
+  pillow.receiveShadow = true;
   cotGroup.add(pillow);
   group.add(cotGroup);
 
@@ -1304,13 +1533,27 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     motePos[i * 3 + 2] = mz;
     moteBase.push([mx, my, mz]);
   }
+  const moteCanvas = document.createElement('canvas');
+  moteCanvas.width = 32;
+  moteCanvas.height = 32;
+  const mc = moteCanvas.getContext('2d');
+  if (mc) {
+    const mg = mc.createRadialGradient(16, 16, 0, 16, 16, 16);
+    mg.addColorStop(0.0, 'rgba(255, 240, 200, 1.0)');
+    mg.addColorStop(0.35, 'rgba(255, 224, 170, 0.55)');
+    mg.addColorStop(1.0, 'rgba(255, 210, 140, 0.0)');
+    mc.fillStyle = mg;
+    mc.fillRect(0, 0, 32, 32);
+  }
+  const moteTex = new THREE.CanvasTexture(moteCanvas);
   const moteGeo = new THREE.BufferGeometry();
   moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
   const moteMat = new THREE.PointsMaterial({
     color: 0xffe4b8,
-    size: 0.032,
+    map: moteTex,
+    size: 0.048,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.34,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -1441,9 +1684,10 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       }
       mp.needsUpdate = true;
 
-      // Subtle stove ember pulse
-      const ep = 0.72 + Math.sin(elapsedTime * 6.5) * 0.28;
-      stoveEmberMat.color.setRGB(1.8 * ep, 0.55 * ep, 0.12 * ep);
+      // Subtle stove ember & warm hearth bounce light pulse
+      const ep = 0.72 + Math.sin(elapsedTime * 6.5) * 0.20 + Math.cos(elapsedTime * 11.3) * 0.08;
+      stoveEmberMat.color.setRGB(2.3 * ep, 0.68 * ep, 0.14 * ep);
+      stoveGlowLight.intensity = 1.15 + ep * 0.65;
 
       glassMat.uniforms.uTime.value = elapsedTime;
 
@@ -1499,7 +1743,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       glassMat.uniforms.uBaseOpacity.value = (0.04 + windowWarmth * 0.03) * binoClear + 0.012 * (1 - binoClear);
       glassMat.uniforms.uWarmth.value = windowWarmth * binoClear;
       glassMat.uniforms.uRainIntensity.value = lastRainIntensity * binoClear;
-      moteMat.opacity = 0.25 + windowWarmth * 0.28;
+      moteMat.opacity = 0.18 + windowWarmth * 0.20;
 
       if (!surgeActive) {
         const lit = powerOnline ? Math.min(1, lampIntensity / 8.0) : 0;
@@ -1512,6 +1756,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     },
     dispose() {
       mapTex.dispose();
+      moteTex.dispose();
       moteGeo.dispose();
       moteMat.dispose();
       steamGeo.dispose();

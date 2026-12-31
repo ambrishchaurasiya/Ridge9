@@ -133,6 +133,7 @@ export class LookoutTools {
     mistStrength = 0.35,
     steadyHeld = false,
     occluders: THREE.Object3D[] = [],
+    sprintFovOffset = 0,
   ): ToolsUpdateResult {
     const clampedDt = Math.min(dt, 0.05);
 
@@ -146,8 +147,8 @@ export class LookoutTools {
     const targetThermal = this.thermalOn ? 1 : 0;
     this.thermalBlend += (targetThermal - this.thermalBlend) * (1 - Math.exp(-11 * clampedDt));
 
-    // Smooth FOV interpolation for binoculars
-    const targetFov = zoomHeld ? BINOCULAR_FOV : DEFAULT_FOV;
+    // Smooth FOV interpolation for binoculars (+ subtle sprint FOV boost!)
+    const targetFov = zoomHeld ? BINOCULAR_FOV : DEFAULT_FOV + sprintFovOffset;
     const fovBlend = 1 - Math.exp(-10.5 * clampedDt);
     this.currentFov += (targetFov - this.currentFov) * fovBlend;
 

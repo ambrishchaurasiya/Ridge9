@@ -68,6 +68,11 @@ export class SoundEngine {
   private droneOscB: OscillatorNode | null = null;
   private surgeHumGain: GainNode | null = null;
   private thermalHumGain: GainNode | null = null;
+  private engineOscA: OscillatorNode | null = null;
+  private engineOscB: OscillatorNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
+  private engineGain: GainNode | null = null;
+  private tireWashGain: GainNode | null = null;
 
   // Optional .ogg sample buffers & active override loops
   private manifestLoaded = false;
@@ -391,6 +396,46 @@ export class SoundEngine {
     thGain.connect(this.ambienceGain);
     thOsc.start();
     this.thermalHumGain = thGain;
+
+    // 9. Procedural 4x4 Diesel Engine Rumble & Idle Chug
+    const engA = this.ctx.createOscillator();
+    const engB = this.ctx.createOscillator();
+    engA.type = 'sawtooth';
+    engB.type = 'triangle';
+    engA.frequency.value = 34;
+    engB.frequency.value = 68;
+    const engFilt = this.ctx.createBiquadFilter();
+    engFilt.type = 'lowpass';
+    engFilt.frequency.value = 145;
+    engFilt.Q.value = 1.6;
+    const engGain = this.ctx.createGain();
+    engGain.gain.value = 0;
+    engA.connect(engFilt);
+    engB.connect(engFilt);
+    engFilt.connect(engGain);
+    engGain.connect(this.ambienceGain);
+    engA.start();
+    engB.start();
+    this.engineOscA = engA;
+    this.engineOscB = engB;
+    this.engineFilter = engFilt;
+    this.engineGain = engGain;
+
+    // 10. Gravel / Dirt Tire Wash Loop
+    const tireSrc = this.ctx.createBufferSource();
+    tireSrc.buffer = this.noiseBuffer;
+    tireSrc.loop = true;
+    const tireFilt = this.ctx.createBiquadFilter();
+    tireFilt.type = 'bandpass';
+    tireFilt.frequency.value = 920;
+    tireFilt.Q.value = 0.7;
+    const tireGain = this.ctx.createGain();
+    tireGain.gain.value = 0;
+    tireSrc.connect(tireFilt);
+    tireFilt.connect(tireGain);
+    tireGain.connect(this.ambienceGain);
+    tireSrc.start();
+    this.tireWashGain = tireGain;
   }
 
   public updateAmbience(dt: number, state: AmbienceState): void {
@@ -536,21 +581,26 @@ export class SoundEngine {
     src.stop(now + dur + 0.1);
   }
 
-  public playFootstep(insideCabin: boolean, surface: 'wood' | 'ground' = 'wood'): void {
+  public playFootstep(
+    insideCabin: boolean,
+    surface: 'wood' | 'ground' = 'wood',
+    gait: 'crouch' | 'walk' | 'sprint' = 'walk',
+  ): void {
     if (this.paused || !this.ctx || !this.sfxGain) return;
-    if (surface === 'wood' && this.playCustomOneShot('footstep_wood', insideCabin ? 0.34 : 0.42)) return;
+    const volScale = gait === 'crouch' ? 0.44 : gait === 'sprint' ? 1.38 : 1.0;
+    const pitchScale = gait === 'crouch' ? 0.78 : gait === 'sprint' ? 1.14 : 1.0;
+    if (surface === 'wood' && this.playCustomOneShot('footstep_wood', (insideCabin ? 0.34 : 0.42) * volScale)) return;
     if (!this.noiseBuffer) return;
     const now = this.ctx.currentTime;
 
     if (surface === 'ground') {
-      // Crunchy forest dirt / gravel / pine-needle footstep
       const thud = this.ctx.createOscillator();
       const tg = this.ctx.createGain();
       thud.type = 'sine';
-      thud.frequency.setValueAtTime(76 + Math.random() * 18, now);
+      thud.frequency.setValueAtTime((76 + Math.random() * 18) * pitchScale, now);
       thud.frequency.exponentialRampToValueAtTime(36, now + 0.075);
-      tg.gain.setValueAtTime(0.055, now);
-      tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+      tg.gain.setValueAtTime(0.055 * volScale, now);
+      tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
       thud.connect(tg);
       tg.connect(this.sfxGain);
       thud.start(now);
@@ -560,28 +610,28 @@ export class SoundEngine {
       crunch.buffer = this.noiseBuffer;
       const cf = this.ctx.createBiquadFilter();
       cf.type = 'bandpass';
-      cf.frequency.setValueAtTime(1650 + Math.random() * 650, now);
-      cf.Q.value = 0.85;
+      cf.frequency.setValueAtTime((1650 + Math.random() * 650) * pitchScale, now);
+      cf.Q.value = gait === 'crouch' ? 0.55 : 0.85;
       const cg = this.ctx.createGain();
       cg.gain.setValueAtTime(0.0001, now);
-      cg.gain.linearRampToValueAtTime(0.068, now + 0.015);
-      cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+      cg.gain.linearRampToValueAtTime(0.068 * volScale, now + 0.014);
+      cg.gain.exponentialRampToValueAtTime(0.0001, now + (gait === 'sprint' ? 0.13 : 0.11));
       crunch.connect(cf);
       cf.connect(cg);
       cg.connect(this.sfxGain);
       crunch.start(now);
-      crunch.stop(now + 0.125);
+      crunch.stop(now + 0.14);
       return;
     }
 
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'triangle';
-    const base = insideCabin ? 105 + Math.random() * 24 : 135 + Math.random() * 32;
+    const base = (insideCabin ? 105 + Math.random() * 24 : 135 + Math.random() * 32) * pitchScale;
     osc.frequency.setValueAtTime(base, now);
-    osc.frequency.exponentialRampToValueAtTime(52, now + 0.065);
-    g.gain.setValueAtTime(0.075, now);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+    osc.frequency.exponentialRampToValueAtTime(50, now + 0.068);
+    g.gain.setValueAtTime(0.075 * volScale, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.072);
     osc.connect(g);
     g.connect(this.sfxGain);
     osc.start(now);
@@ -591,9 +641,9 @@ export class SoundEngine {
     nSrc.buffer = this.noiseBuffer;
     const nFilt = this.ctx.createBiquadFilter();
     nFilt.type = 'bandpass';
-    nFilt.frequency.value = insideCabin ? 680 : 1150;
+    nFilt.frequency.value = (insideCabin ? 680 : 1150) * pitchScale;
     const nGain = this.ctx.createGain();
-    nGain.gain.setValueAtTime(0.024, now);
+    nGain.gain.setValueAtTime(0.024 * volScale, now);
     nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
     nSrc.connect(nFilt);
     nFilt.connect(nGain);
@@ -601,7 +651,7 @@ export class SoundEngine {
     nSrc.start(now);
     nSrc.stop(now + 0.06);
 
-    if (insideCabin && Math.random() < 0.18) {
+    if (insideCabin && gait !== 'crouch' && Math.random() < (gait === 'sprint' ? 0.34 : 0.18)) {
       const creak = this.ctx.createOscillator();
       const cg = this.ctx.createGain();
       creak.type = 'sawtooth';
@@ -613,13 +663,94 @@ export class SoundEngine {
       cf.frequency.value = 520;
       cf.Q.value = 6.0;
       cg.gain.setValueAtTime(0.0001, now + 0.03);
-      cg.gain.linearRampToValueAtTime(0.015, now + 0.06);
+      cg.gain.linearRampToValueAtTime(0.015 * volScale, now + 0.06);
       cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
       creak.connect(cf);
       cf.connect(cg);
       cg.connect(this.sfxGain);
       creak.start(now + 0.03);
       creak.stop(now + 0.22);
+    }
+  }
+
+  public playLandingThud(surface: 'wood' | 'ground', strength: number): void {
+    if (this.paused || !this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const s = Math.max(0.25, Math.min(1.0, strength));
+
+    // Low weighty body thump
+    const thump = this.ctx.createOscillator();
+    const tg = this.ctx.createGain();
+    thump.type = surface === 'wood' ? 'triangle' : 'sine';
+    thump.frequency.setValueAtTime(surface === 'wood' ? 98 : 74, now);
+    thump.frequency.exponentialRampToValueAtTime(surface === 'wood' ? 38 : 28, now + 0.15);
+    tg.gain.setValueAtTime(0.18 * s, now);
+    tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+    thump.connect(tg);
+    tg.connect(this.sfxGain);
+    thump.start(now);
+    thump.stop(now + 0.19);
+
+    // Surface slap / gravel crunch burst
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.frequency.value = surface === 'wood' ? 460 : 1280;
+    filt.Q.value = surface === 'wood' ? 1.2 : 0.7;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.14 * s, now);
+    ng.gain.exponentialRampToValueAtTime(0.0001, now + (surface === 'wood' ? 0.11 : 0.18));
+    src.connect(filt);
+    filt.connect(ng);
+    ng.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.2);
+  }
+
+  public updateVehicleAudio(active: boolean, speedAbs: number, throttleAbs: number, insideCab: boolean): void {
+    if (!this.ctx || !this.engineGain || !this.engineOscA || !this.engineOscB || !this.engineFilter || !this.tireWashGain) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!active || this.paused) {
+      this.engineGain.gain.setTargetAtTime(0, now, 0.14);
+      this.tireWashGain.gain.setTargetAtTime(0, now, 0.14);
+      return;
+    }
+
+    const rpmNorm = Math.max(0, Math.min(1, speedAbs / 18.0 * 0.78 + throttleAbs * 0.28));
+    const baseHz = 33 + rpmNorm * 62;
+    this.engineOscA.frequency.setTargetAtTime(baseHz, now, 0.08);
+    this.engineOscB.frequency.setTargetAtTime(baseHz * 1.98, now, 0.08);
+    this.engineFilter.frequency.setTargetAtTime(insideCab ? 140 + rpmNorm * 240 : 210 + rpmNorm * 380, now, 0.08);
+    this.engineGain.gain.setTargetAtTime((insideCab ? 0.068 : 0.052) + throttleAbs * 0.025, now, 0.08);
+
+    const wash = Math.max(0, Math.min(1, speedAbs / 14.0)) * (insideCab ? 0.042 : 0.065);
+    this.tireWashGain.gain.setTargetAtTime(wash, now, 0.12);
+  }
+
+  public playHorn(): void {
+    if (this.paused || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    // Vintage dual-tone Forestry 4x4 horn (major third)
+    for (const freq of [349.23, 440.0]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, now);
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = 1400;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.072, now + 0.025);
+      g.gain.setValueAtTime(0.065, now + 0.30);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.40);
     }
   }
 
