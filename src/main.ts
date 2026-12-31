@@ -20,6 +20,7 @@ import {
 } from './engine/settings';
 import { AnomalyManager } from './gameplay/anomalyManager';
 import { PlayerController } from './gameplay/playerController';
+import { loadSavedGame, saveGame } from './gameplay/saveSystem';
 import {
   SHIFT_ORDER,
   ShiftClock,
@@ -29,18 +30,19 @@ import {
 } from './gameplay/shiftClock';
 import { DEFAULT_FOV, LookoutTools } from './gameplay/tools';
 import { createGameOverlays } from './ui/gameOverlays';
-import { createHud } from './ui/hud';
+import { createHud, type ObjectiveItem, type TutorialKeyHint } from './ui/hud';
 import { createMainMenu } from './ui/mainMenu';
 import { createRadioOverlay } from './ui/radioOverlay';
 import { createSectorMap } from './ui/sectorMap';
 import { createSettingsOverlay } from './ui/settingsOverlay';
+import { createGroundCompound } from './world/compound';
 import { TOWER_DECK_Y, TOWER_POS } from './world/constants';
 import { createLake } from './world/lake';
 import { createLandmarks } from './world/landmarks';
 import { createProceduralTextureLibrary } from './world/proceduralTextures';
 import { createSkyDome } from './world/sky';
 import { createTerrainMesh } from './world/terrain';
-import { createLookoutTower } from './world/tower';
+import { createLookoutTower, type CabinInteractableId } from './world/tower';
 import { createForestAndRocks } from './world/trees';
 import { createWeatherSystem } from './world/weather';
 
@@ -48,6 +50,9 @@ type GamePhase = 'menu' | 'playing' | 'paused' | 'summary' | 'failed';
 
 export interface Ridge9DebugHandle {
   setPose: (x: number, z: number, headingDeg: number, pitchDeg: number) => void;
+  setFullPose: (x: number, footY: number, z: number, headingDeg: number, pitchDeg: number, crouching?: boolean) => void;
+  setDoorOpen: (open: boolean) => void;
+  setCampfireLit: (lit: boolean) => void;
   setZoom: (zoomed: boolean) => void;
   setSearchlight: (on: boolean) => void;
   setThermal: (on: boolean) => void;
@@ -68,6 +73,9 @@ export interface Ridge9DebugHandle {
     clock: string;
     powerOnline: boolean;
     battery: number;
+    simTime: number;
+    doorOpen: boolean;
+    campfireLit: boolean;
     summary: ReturnType<AnomalyManager['getSummary']>;
   };
   getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number; mood: string };
@@ -156,6 +164,16 @@ function bootstrap(): void {
   const tower = createLookoutTower(textures);
   scene.add(tower.group);
 
+  const compound = createGroundCompound(textures);
+  scene.add(compound.group);
+
+  // Solid geometry list for searchlight raycast occlusion (never includes cabin glass panes!)
+  const allOccluders: THREE.Object3D[] = [
+    ...tower.occluders,
+    ...compound.occluders,
+    terrain.mesh,
+  ];
+
   const weather = createWeatherSystem();
   scene.add(weather.group);
 
@@ -166,12 +184,30 @@ function bootstrap(): void {
   const shiftClock = new ShiftClock();
 
   let gamePhase: GamePhase = 'menu';
+  let simTime = 0; // Frozen completely when gamePhase === 'paused'!
   let powerOnline = true;
   let surgeGreen = false;
   let breakerTimer = 45;
   let radioTransmitTimer: number | null = null;
   let debugZoomOverride: boolean | null = null;
   let breakerShake = 0;
+  let openingDispatchTimer = -1;
+  let boundaryToastCooldown = 0;
+
+  let tutorialSteps = {
+    walkedOutside: false,
+    scannedOrDescended: false,
+    spottedSmoke: false,
+    reportedHazard: false,
+  };
+  let tutorialKeysUsed = {
+    move: false,
+    bino: false,
+    radio: false,
+    map: false,
+    light: false,
+  };
+
   let activePreset: TimeOfDayPreset = lighting.applyPreset(1, sky.material, sky.iblScene);
 
   const setPowerState = (online: boolean, surge = false) => {
@@ -240,7 +276,10 @@ function bootstrap(): void {
     radioOverlay.close();
     sectorMap.close();
     gameOverlays.hidePause();
-    if (gamePhase === 'paused') gamePhase = 'playing';
+    if (gamePhase === 'paused') {
+      gamePhase = 'playing';
+      sound.setPaused(false);
+    }
     if (gamePhase === 'playing') input.requestPointerLock();
   };
 
@@ -258,7 +297,7 @@ function bootstrap(): void {
       tools.getBeamOrigin(),
       dir,
       tools.thermalOn ? 1 : 0,
-      elapsedTime,
+      simTime,
     );
   };
 
@@ -271,9 +310,16 @@ function bootstrap(): void {
 
       radioTransmitTimer = window.setTimeout(() => {
         radioTransmitTimer = null;
+        if (gamePhase !== 'playing') {
+          radioOverlay.setTransmitting(false, 'Transmission cancelled.');
+          return;
+        }
         const result = anomalyManager.submitReport(sector, category, detailId, makeCurrentCtx());
         if (result.batteryBonus > 0) {
           tools.rechargeBattery(result.batteryBonus);
+        }
+        if (result.matched && shiftClock.currentShift.id === 'tutorial') {
+          tutorialSteps.reportedHazard = true;
         }
         radioOverlay.setTransmitting(false, result.message);
         hud.showDispatchSubtitle(result.message, 6000);
@@ -289,6 +335,40 @@ function bootstrap(): void {
     },
   });
 
+  const saveCurrentGame = () => {
+    const tel = player.getTelemetry();
+    const foot = player.getFootPosition();
+    const ok = saveGame({
+      version: 1,
+      savedAt: new Date().toISOString(),
+      shiftId: shiftClock.currentShift.id,
+      elapsedSeconds: shiftClock.elapsedSeconds,
+      inGameMinutes: shiftClock.inGameMinutes,
+      moodId: activePreset.id,
+      correct: anomalyManager.correct,
+      missed: anomalyManager.missed,
+      falseAlarms: anomalyManager.falseAlarms,
+      trust: anomalyManager.trust,
+      battery: tools.battery,
+      activeEventIds: anomalyManager.activeEvents.map((e) => e.def.id),
+      player: {
+        x: foot.x,
+        y: foot.y,
+        z: foot.z,
+        headingDeg: tel.headingDeg,
+        pitchDeg: tel.pitchDeg,
+        crouching: foot.crouching,
+      },
+      powerOnline,
+      surgeGreen,
+      doorOpen: tower.isDoorOpen(),
+      groundFireLit: compound.isCampfireLit(),
+      tutorialStepsDone: { ...tutorialSteps },
+    });
+    hud.showToast(ok ? 'Game Saved' : 'Save failed — storage unavailable', 2400);
+    menu.refreshRecords();
+  };
+
   const startShift = (shiftId: ShiftId) => {
     if (radioTransmitTimer !== null) {
       window.clearTimeout(radioTransmitTimer);
@@ -300,10 +380,27 @@ function bootstrap(): void {
     debugZoomOverride = null;
     input.state.zoomHeld = false;
     setPowerState(true, false);
+    tower.setDoorOpen(true); // Start slightly ajar / open for smooth onboarding
+    compound.setCampfireLit(true);
     breakerTimer = 42 + Math.random() * 35;
+    openingDispatchTimer = 2.0;
+    tutorialSteps = {
+      walkedOutside: false,
+      scannedOrDescended: false,
+      spottedSmoke: false,
+      reportedHazard: false,
+    };
+    tutorialKeysUsed = {
+      move: false,
+      bino: false,
+      radio: false,
+      map: false,
+      light: false,
+    };
 
     player.setPose(TOWER_POS.x, TOWER_POS.z + 0.35, 0, -4);
     gamePhase = 'playing';
+    sound.setPaused(false);
     selectMood(def.startMood, true);
 
     menu.setVisible(false);
@@ -314,20 +411,70 @@ function bootstrap(): void {
 
     sound.unlock();
     input.requestPointerLock();
+  };
 
-    if (shiftId === 'tutorial') {
-      hud.showDispatchSubtitle(
-        'Dispatch: Welcome to Ridge 9. Use [RMB] Binoculars to scan the valley, [M] Map, [R] Radio.',
-        6000,
-      );
-    } else {
-      hud.showDispatchSubtitle(`Dispatch: ${def.title} started. Watch sectors A1–D4 until 06:00 AM.`, 4800);
+  const continueSavedShift = () => {
+    const save = loadSavedGame();
+    if (!save) return;
+    if (radioTransmitTimer !== null) {
+      window.clearTimeout(radioTransmitTimer);
+      radioTransmitTimer = null;
     }
+    shiftClock.start(save.shiftId);
+    shiftClock.elapsedSeconds = save.elapsedSeconds;
+    shiftClock.jumpToMinutes(save.inGameMinutes);
+
+    anomalyManager.reset(16);
+    anomalyManager.correct = save.correct;
+    anomalyManager.missed = save.missed;
+    anomalyManager.falseAlarms = save.falseAlarms;
+    anomalyManager.trust = save.trust;
+
+    tools.reset();
+    tools.battery = save.battery;
+    debugZoomOverride = null;
+    input.state.zoomHeld = false;
+    setPowerState(save.powerOnline, save.surgeGreen);
+    tower.setDoorOpen(save.doorOpen);
+    compound.setCampfireLit(save.groundFireLit);
+    openingDispatchTimer = -1;
+    if (save.tutorialStepsDone) {
+      tutorialSteps = { ...save.tutorialStepsDone };
+    }
+
+    player.setFullPose(
+      save.player.x,
+      save.player.y,
+      save.player.z,
+      save.player.headingDeg,
+      save.player.pitchDeg,
+      save.player.crouching,
+    );
+    gamePhase = 'playing';
+    sound.setPaused(false);
+    selectMood(save.moodId, false);
+
+    // Restore active events from save snapshot
+    const ctx = makeCurrentCtx();
+    for (const id of save.activeEventIds) {
+      anomalyManager.spawnById(id, ctx);
+    }
+
+    menu.setVisible(false);
+    radioOverlay.close();
+    sectorMap.close();
+    gameOverlays.hidePause();
+    gameOverlays.hideEndScreens();
+
+    sound.unlock();
+    input.requestPointerLock();
+    hud.showToast('Shift Restored', 2200);
   };
 
   const triggerFail = (reason: string) => {
     if (gamePhase === 'failed') return;
     gamePhase = 'failed';
+    sound.setPaused(false);
     shiftClock.active = false;
     input.exitPointerLock();
     radioOverlay.close();
@@ -348,6 +495,7 @@ function bootstrap(): void {
   const triggerShiftComplete = () => {
     if (gamePhase === 'summary') return;
     gamePhase = 'summary';
+    sound.setPaused(false);
     input.exitPointerLock();
     radioOverlay.close();
     sectorMap.close();
@@ -377,7 +525,9 @@ function bootstrap(): void {
     tools.reset();
     debugZoomOverride = null;
     input.state.zoomHeld = false;
+    openingDispatchTimer = -1;
     setPowerState(true, false);
+    tower.setDoorOpen(true);
     radioOverlay.close();
     sectorMap.close();
     gameOverlays.hidePause();
@@ -385,6 +535,7 @@ function bootstrap(): void {
     selectMood(1, false);
     player.setPose(TOWER_POS.x, TOWER_POS.z + 0.35, 0, -4);
     gamePhase = 'menu';
+    sound.setPaused(false);
     input.exitPointerLock();
     menu.setVisible(true);
   };
@@ -415,6 +566,8 @@ function bootstrap(): void {
     lake.setReflectionsEnabled(spec.reflectionsEnabled);
     lake.setReflectionScale(spec.reflectionScale);
     lighting.setShadowQuality(spec.shadowMapSize);
+    lighting.setIndoorShadowQuality(spec.indoorShadowMapSize);
+    tools.setSearchlightShadows(spec.searchlightShadows, spec.tier === 'ultra' ? 1024 : 512);
     weather.setQualityEnabled(spec.weatherEffectsEnabled);
     weather.setRainDrawCount(spec.rainDropCount);
     resizeRef?.setPixelRatioCap(spec.pixelRatioCap);
@@ -447,6 +600,7 @@ function bootstrap(): void {
 
   const gameOverlays = createGameOverlays(uiRoot, {
     onResume: () => closeActiveModalsAndLock(),
+    onSaveGame: () => saveCurrentGame(),
     onOpenSettings: () => {
       settingsReturnTo = 'pause';
       gameOverlays.hidePause();
@@ -459,10 +613,12 @@ function bootstrap(): void {
       startShift(nextId);
     },
     onReturnMenu: () => returnToMenu(),
+    onQuitDesktop: () => window.ridge9Desktop?.quit(),
   });
 
   const menu = createMainMenu(uiRoot, {
     onStartShift: (shiftId) => startShift(shiftId),
+    onContinueShift: () => continueSavedShift(),
     onOpenSettings: () => {
       settingsReturnTo = 'menu';
       menu.setVisible(false);
@@ -474,8 +630,29 @@ function bootstrap(): void {
   // 7. Input Handling
   let currentFovScale = 1.0;
 
+  const getCombinedInteractTarget = (
+    pos: THREE.Vector3,
+    dir: THREE.Vector3,
+  ): { id: CabinInteractableId; label: string } | null => {
+    const towerTarget = tower.getInteractableTarget(pos, dir);
+    if (towerTarget) return towerTarget;
+    // Check proximity to ground stone campfire pit
+    const fireDist = pos.distanceTo(compound.campfireWorldPos);
+    if (fireDist < 4.0) {
+      const toFire = new THREE.Vector3().subVectors(compound.campfireWorldPos, pos).normalize();
+      if (toFire.dot(dir) > 0.35) {
+        return {
+          id: 'campfire',
+          label: compound.isCampfireLit() ? '[E] Extinguish Campfire' : '[E] Light Campfire',
+        };
+      }
+    }
+    return null;
+  };
+
   const openRadio = () => {
     if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+    tutorialKeysUsed.radio = true;
     if (radioOverlay.isOpen()) {
       radioOverlay.close();
       input.requestPointerLock();
@@ -491,6 +668,7 @@ function bootstrap(): void {
 
   const openMap = () => {
     if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+    tutorialKeysUsed.map = true;
     if (sectorMap.isOpen()) {
       sectorMap.close();
       input.requestPointerLock();
@@ -506,6 +684,7 @@ function bootstrap(): void {
   const input = new InputManager(canvas, {
     onToggleSearchlight: () => {
       if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+      tutorialKeysUsed.light = true;
       const on = tools.toggleSearchlight();
       sound.playToggleClick(on);
     },
@@ -523,12 +702,19 @@ function bootstrap(): void {
       if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
       const dir = new THREE.Vector3();
       camera.getWorldDirection(dir);
-      const target = tower.getInteractableTarget(camera.position, dir);
+      const target = getCombinedInteractTarget(camera.position, dir);
       if (!target) return;
 
       if (target.id === 'radio') openRadio();
       else if (target.id === 'map') openMap();
-      else if (target.id === 'charger') {
+      else if (target.id === 'door') {
+        const opened = tower.toggleDoor();
+        sound.playToggleClick(opened);
+      } else if (target.id === 'campfire') {
+        const lit = compound.toggleCampfire();
+        sound.playToggleClick(lit);
+        hud.showToast(lit ? 'Campfire lit' : 'Campfire extinguished', 1800);
+      } else if (target.id === 'charger') {
         if (!powerOnline) {
           hud.showDispatchSubtitle('Charger offline — reset breaker panel first [E].', 3200);
         } else {
@@ -572,6 +758,7 @@ function bootstrap(): void {
         closeActiveModalsAndLock();
       } else {
         gamePhase = 'paused';
+        sound.setPaused(true);
         input.exitPointerLock();
         gameOverlays.showPause();
       }
@@ -605,6 +792,12 @@ function bootstrap(): void {
     },
     onZoomChange: (zoomed) => {
       debugZoomOverride = null;
+      if (zoomed && gamePhase === 'playing') {
+        tutorialKeysUsed.bino = true;
+        if (shiftClock.currentShift.id === 'tutorial') {
+          tutorialSteps.scannedOrDescended = true;
+        }
+      }
       if (gamePhase === 'playing' && !settingsOverlay.isOpen()) {
         sound.playBinocularsClick(zoomed);
       }
@@ -629,166 +822,267 @@ function bootstrap(): void {
   // 9. Dev Debug Bridge (STRICTLY stripped from production / Steam builds!)
   if (import.meta.env.DEV) {
     window.__RIDGE9_DEBUG__ = {
-    setPose(x, z, headingDeg, pitchDeg) {
-      player.setPose(x, z, headingDeg, pitchDeg);
-    },
-    setZoom(zoomed) {
-      debugZoomOverride = zoomed;
-    },
-    setSearchlight(on) {
-      tools.setSearchlight(on);
-    },
-    setThermal(on) {
-      tools.setThermal(on);
-    },
-    setMood(id) {
-      selectMood(id, true);
-    },
-    setFpsVisible(visible) {
-      hud.setFpsVisible(visible);
-    },
-    setMenuVisible(visible) {
-      menu.setVisible(visible);
-    },
-    startShift(id) {
-      startShift(id);
-    },
-    spawnEvent(id) {
-      const st = anomalyManager.spawnById(id, makeCurrentCtx());
-      return st ? st.def.name : null;
-    },
-    clearEvents() {
-      anomalyManager.clearAll();
-    },
-    tripBreaker(green = false) {
-      setPowerState(false, green);
-    },
-    jumpToClock(minutes) {
-      shiftClock.jumpToMinutes(minutes);
-    },
-    openOverlay(type) {
-      radioOverlay.close();
-      sectorMap.close();
-      gameOverlays.hidePause();
-      if (type === 'radio') {
-        gamePhase = 'playing';
-        radioOverlay.setPowerOnline(powerOnline);
-        radioOverlay.open(player.getTelemetry().sector);
-      } else if (type === 'map') {
-        gamePhase = 'playing';
-        sectorMap.open();
-      } else if (type === 'pause') {
-        gamePhase = 'paused';
-        gameOverlays.showPause();
-      } else {
-        gamePhase = 'playing';
-      }
-    },
-    triggerFail(reason = 'Wildfire Uncontained — Campfire spread across Sector A3.') {
-      triggerFail(reason);
-    },
-    getTelemetry() {
-      return player.getTelemetry();
-    },
-    getGameState() {
-      return {
-        phase: gamePhase,
-        shift: shiftClock.currentShift.id,
-        clock: shiftClock.getFormattedClock(),
-        powerOnline,
-        battery: Math.round(tools.battery),
-        summary: anomalyManager.getSummary(),
-      };
-    },
-    getRenderStats() {
-      return {
-        calls: renderer.info.render.calls,
-        triangles: renderer.info.render.triangles,
-        trees: forest.treeCount,
-        clutter: forest.clutterCount,
-        mood: activePreset.label,
-      };
-    },
-    setQualityTier(tier) {
-      applySettings({ ...settings, qualityTier: tier }, false);
-    },
-    snapToolsNow() {
-      const z = debugZoomOverride ?? input.state.zoomHeld;
-      for (let i = 0; i < 40; i++) {
-        tools.update(0.05, elapsedTime, z);
-      }
-    },
-  };
+      setPose(x, z, headingDeg, pitchDeg) {
+        player.setPose(x, z, headingDeg, pitchDeg);
+      },
+      setFullPose(x, footY, z, headingDeg, pitchDeg, crouching = false) {
+        player.setFullPose(x, footY, z, headingDeg, pitchDeg, crouching);
+      },
+      setDoorOpen(open) {
+        tower.setDoorOpen(open);
+      },
+      setCampfireLit(lit) {
+        compound.setCampfireLit(lit);
+      },
+      setZoom(zoomed) {
+        debugZoomOverride = zoomed;
+      },
+      setSearchlight(on) {
+        tools.setSearchlight(on);
+      },
+      setThermal(on) {
+        tools.setThermal(on);
+      },
+      setMood(id) {
+        selectMood(id, true);
+      },
+      setFpsVisible(visible) {
+        hud.setFpsVisible(visible);
+      },
+      setMenuVisible(visible) {
+        menu.setVisible(visible);
+      },
+      startShift(id) {
+        startShift(id);
+      },
+      spawnEvent(id) {
+        const st = anomalyManager.spawnById(id, makeCurrentCtx());
+        return st ? st.def.name : null;
+      },
+      clearEvents() {
+        anomalyManager.clearAll();
+      },
+      tripBreaker(green = false) {
+        setPowerState(false, green);
+      },
+      jumpToClock(minutes) {
+        shiftClock.jumpToMinutes(minutes);
+      },
+      openOverlay(type) {
+        radioOverlay.close();
+        sectorMap.close();
+        gameOverlays.hidePause();
+        if (type === 'radio') {
+          gamePhase = 'playing';
+          sound.setPaused(false);
+          radioOverlay.setPowerOnline(powerOnline);
+          radioOverlay.open(player.getTelemetry().sector);
+        } else if (type === 'map') {
+          gamePhase = 'playing';
+          sound.setPaused(false);
+          sectorMap.open();
+        } else if (type === 'pause') {
+          gamePhase = 'paused';
+          sound.setPaused(true);
+          gameOverlays.showPause();
+        } else {
+          gamePhase = 'playing';
+          sound.setPaused(false);
+        }
+      },
+      triggerFail(reason = 'Wildfire Uncontained — Campfire spread across Sector A3.') {
+        triggerFail(reason);
+      },
+      getTelemetry() {
+        return player.getTelemetry();
+      },
+      getGameState() {
+        return {
+          phase: gamePhase,
+          shift: shiftClock.currentShift.id,
+          clock: shiftClock.getFormattedClock(),
+          powerOnline,
+          battery: Math.round(tools.battery),
+          simTime,
+          doorOpen: tower.isDoorOpen(),
+          campfireLit: compound.isCampfireLit(),
+          summary: anomalyManager.getSummary(),
+        };
+      },
+      getRenderStats() {
+        return {
+          calls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+          trees: forest.treeCount,
+          clutter: forest.clutterCount,
+          mood: activePreset.label,
+        };
+      },
+      setQualityTier(tier) {
+        applySettings({ ...settings, qualityTier: tier }, false);
+      },
+      snapToolsNow() {
+        const z = debugZoomOverride ?? input.state.zoomHeld;
+        for (let i = 0; i < 40; i++) {
+          tools.update(0.05, simTime, z, lastWeatherState.rainIntensity, lastWeatherState.mistStrength, false, allOccluders);
+        }
+      },
+    };
   }
 
   // Unlock Web Audio cleanly on first pointer/key gesture
   window.addEventListener('pointerdown', () => sound.unlock(), { once: true });
   window.addEventListener('keydown', () => sound.unlock(), { once: true });
 
-  // 10. Main Render Loop
+  // 10. Main Render Loop (100% frozen simulation when gamePhase === 'paused'!)
   let rafId = 0;
   let lastTime = performance.now();
-  let elapsedTime = 0;
   let stepAccum = 0;
   let prevPosX = camera.position.x;
   let prevPosZ = camera.position.z;
+  let lastWeatherState = weather.update(0, 0, camera.position, () => {});
   const tmpCamDir = new THREE.Vector3();
+
+  const buildObjectives = (activePlay: boolean): { title?: string; items?: ObjectiveItem[]; hints?: TutorialKeyHint[] } => {
+    if (!activePlay) return {};
+    if (shiftClock.currentShift.id === 'tutorial') {
+      const items: ObjectiveItem[] = [
+        { text: 'Walk outside on the catwalk (WASD)', done: tutorialSteps.walkedOutside },
+        { text: 'Scan North cabin (RMB) or climb down', done: tutorialSteps.scannedOrDescended },
+        { text: 'Spot campfire smoke in Sector A3', done: tutorialSteps.spottedSmoke },
+        { text: 'Open Radio (R) & report Hazard', done: tutorialSteps.reportedHazard },
+        { text: 'Hold out until 06:00 AM', done: shiftClock.completed },
+      ];
+      const hints: TutorialKeyHint[] = [
+        { key: 'WASD', label: 'Move', used: tutorialKeysUsed.move },
+        { key: 'RMB', label: 'Binoculars', used: tutorialKeysUsed.bino },
+        { key: 'F', label: 'Light', used: tutorialKeysUsed.light },
+        { key: 'M', label: 'Map', used: tutorialKeysUsed.map },
+        { key: 'R', label: 'Radio', used: tutorialKeysUsed.radio },
+      ];
+      return { title: 'ORIENTATION CHECKLIST', items, hints };
+    }
+    return {
+      title: 'WATCH ORDERS',
+      items: [
+        { text: 'Scan valley • Report Hazards/Anomalies (R)', done: anomalyManager.correct > 0 },
+        { text: 'Watch Breaker [E] & NV Battery [T]', done: false },
+      ],
+    };
+  };
 
   const tick = (now: number) => {
     rafId = requestAnimationFrame(tick);
     if (webglLost) return;
-    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    const rawDt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
-    elapsedTime += dt;
+
+    // Gate ALL simulation timers, animations, physics, weather & audio while paused!
+    const isPaused = gamePhase === 'paused';
+    const dt = isPaused ? 0 : rawDt;
+    if (!isPaused) {
+      simTime += dt;
+      boundaryToastCooldown = Math.max(0, boundaryToastCooldown - dt);
+    }
 
     // 1. Weather, Lightning Flashes & Wind Sway
-    const weatherState = weather.update(dt, elapsedTime, camera.position, (delaySec, strength) => {
-      sound.scheduleThunder(delaySec, strength);
-    });
-    breakerShake *= Math.exp(-6.5 * dt);
+    if (!isPaused) {
+      lastWeatherState = weather.update(dt, simTime, camera.position, (delaySec, strength) => {
+        sound.scheduleThunder(delaySec, strength);
+      });
+      breakerShake *= Math.exp(-6.5 * dt);
 
-    sky.update(elapsedTime);
-    terrain.update(elapsedTime);
-    terrain.setRainWetness(weatherState.rainIntensity);
-    lake.update(elapsedTime);
-    lake.setWeather(weatherState.rainIntensity, weatherState.windStrength, weatherState.lightningFlash);
-    forest.updateWind(elapsedTime, weatherState.windStrength);
-    tower.update(elapsedTime, weatherState.windStrength, weatherState.rainIntensity);
-    landmarks.update(elapsedTime, activePreset.lights.beaconScale);
+      sky.update(simTime);
+      terrain.update(simTime);
+      terrain.setRainWetness(lastWeatherState.rainIntensity);
+      lake.update(simTime);
+      lake.setWeather(lastWeatherState.rainIntensity, lastWeatherState.windStrength, lastWeatherState.lightningFlash);
+      forest.updateWind(simTime, lastWeatherState.windStrength);
+      tower.update(simTime, lastWeatherState.windStrength, lastWeatherState.rainIntensity);
+      tower.setClockMinutes(shiftClock.inGameMinutes);
+      compound.update(simTime, lastWeatherState.rainIntensity, activePreset.id === 2 || activePreset.id === 3 || activePreset.id === 5);
+      landmarks.update(simTime, activePreset.lights.beaconScale);
+    }
 
     const activePlay = gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen() && !settingsOverlay.isOpen();
     const zoomHeld = activePlay ? (debugZoomOverride ?? input.state.zoomHeld) : false;
     const toolsState = tools.update(
       dt,
-      elapsedTime,
+      simTime,
       zoomHeld,
-      weatherState.rainIntensity,
-      weatherState.mistStrength,
+      lastWeatherState.rainIntensity,
+      lastWeatherState.mistStrength,
+      input.state.sprint,
+      allOccluders,
     );
     currentFovScale = toolsState.fovScale;
 
+    let currentSurface: 'wood' | 'ground' = 'wood';
     if (activePlay) {
-      player.update(dt, input.state, toolsState.swayPitch, toolsState.swayYaw);
+      const moveRes = player.update(dt, input.state, toolsState.swayPitch, toolsState.swayYaw, {
+        doorOpen: tower.isDoorOpen(),
+        compoundColliders: compound.colliders,
+      });
+      currentSurface = moveRes.surface;
+      if (moveRes.speed > 0.4) {
+        tutorialKeysUsed.move = true;
+      }
+      if (moveRes.hitBoundary && boundaryToastCooldown <= 0) {
+        boundaryToastCooldown = 4.0;
+        hud.showToast('Dense wilderness ahead — stay near Ridge 9 station.', 3200);
+      }
+      if (shiftClock.currentShift.id === 'tutorial') {
+        const distFromCenter = Math.hypot(camera.position.x - TOWER_POS.x, camera.position.z - TOWER_POS.z);
+        if (distFromCenter > 2.55) {
+          tutorialSteps.walkedOutside = true;
+        }
+        if (moveRes.footY < TOWER_DECK_Y - 1.5) {
+          tutorialSteps.scannedOrDescended = true;
+        }
+        const hasSmoke = anomalyManager.activeEvents.some((e) => e.def.id === 'campfire_smoke');
+        if (hasSmoke && camera.position.z < 50) {
+          camera.getWorldDirection(tmpCamDir);
+          if (tmpCamDir.z < -0.65 && (zoomHeld || distFromCenter > 2.55)) {
+            tutorialSteps.spottedSmoke = true;
+          }
+        }
+      }
     }
 
-    // Wooden plank footstep cadence tied to real horizontal movement
+    // Dynamic wood (cabin/catwalk/stairs) vs ground (dirt/gravel/pine-needle) footsteps
     const movedDist = Math.hypot(camera.position.x - prevPosX, camera.position.z - prevPosZ);
     prevPosX = camera.position.x;
     prevPosZ = camera.position.z;
+    const foot = player.getFootPosition();
     const insideCabin =
+      foot.y >= TOWER_DECK_Y - 0.5 &&
       Math.abs(camera.position.x - TOWER_POS.x) < 2.42 &&
       Math.abs(camera.position.z - TOWER_POS.z) < 2.42;
     if (activePlay && movedDist > 0.001 && movedDist < 1.5) {
       stepAccum += movedDist;
-      if (stepAccum >= 1.15) {
-        stepAccum -= 1.15;
-        sound.playFootstep(insideCabin);
+      const stepStride = input.state.crouch ? 1.0 : input.state.sprint ? 1.32 : 1.15;
+      if (stepAccum >= stepStride) {
+        stepAccum -= stepStride;
+        sound.playFootstep(insideCabin, currentSurface);
       }
     }
 
     camera.getWorldDirection(tmpCamDir);
 
     if (gamePhase === 'playing') {
+      // Opening Dispatch radio check-in at 0:02s
+      if (openingDispatchTimer >= 0) {
+        openingDispatchTimer -= dt;
+        if (openingDispatchTimer <= 0) {
+          openingDispatchTimer = -1;
+          hud.showDispatchSubtitle(
+            'Dispatch to Ridge 9 — check in. Scan the lake basin and report any smoke or unusual activity on Channel 1 (R).',
+            6800,
+          );
+          sound.playRadioOpen();
+        }
+      }
+
       const clk = shiftClock.update(dt);
       if (clk.triggerDeepMood) {
         selectMood(shiftClock.currentShift.deepMood, true);
@@ -797,7 +1091,6 @@ function bootstrap(): void {
       if (clk.reachedDawn) {
         triggerShiftComplete();
       } else {
-        // Random breaker surge trips on Night 2 / Night 3 / Endless
         if (powerOnline && shiftClock.currentShift.breakerTripChance > 0) {
           breakerTimer -= dt;
           if (breakerTimer <= 0) {
@@ -821,7 +1114,7 @@ function bootstrap(): void {
           toolsState.beamOrigin,
           toolsState.beamDir,
           toolsState.thermalAmount,
-          elapsedTime,
+          simTime,
         );
         const evtRes = anomalyManager.update(
           dt,
@@ -837,28 +1130,30 @@ function bootstrap(): void {
       }
     }
 
-    // Dynamic ambient soundscape (indoor/outdoor wind & rain, silence-on-anomaly, drone)
+    // Dynamic ambient soundscape (automatically silent while paused!)
     const anomSummary = anomalyManager.getSummary();
-    sound.updateAmbience(dt, {
-      insideCabin,
-      windStrength: weatherState.windStrength,
-      rainIntensity: weatherState.rainIntensity,
-      isNight: activePreset.id === 2 || activePreset.id === 3,
-      activeAnomalyCount: anomSummary.activeAnomalyCount,
-      stalkerStage: anomSummary.stalkerStage,
-      thermalOn: toolsState.thermalActive,
-      powerOnline,
-      surgeActive: surgeGreen,
-      menuActive: gamePhase === 'menu',
-      elapsedTime,
-    });
+    if (!isPaused) {
+      sound.updateAmbience(dt, {
+        insideCabin,
+        windStrength: lastWeatherState.windStrength,
+        rainIntensity: lastWeatherState.rainIntensity,
+        isNight: activePreset.id === 2 || activePreset.id === 3,
+        activeAnomalyCount: anomSummary.activeAnomalyCount,
+        stalkerStage: anomSummary.stalkerStage,
+        thermalOn: toolsState.thermalActive,
+        powerOnline,
+        surgeActive: surgeGreen,
+        menuActive: gamePhase === 'menu',
+        elapsedTime: simTime,
+      });
+    }
 
     // Cabin interior lighting reacts cleanly to breaker outage, green surge & Time-of-Day
     const flicker =
       surgeGreen
-        ? Math.sin(elapsedTime * 31.0) > 0 ? 1.35 : 0.22
+        ? Math.sin(simTime * 31.0) > 0 ? 1.35 : 0.22
         : activePreset.lights.cabinLampIntensity > 4
-          ? 1.0 + Math.sin(elapsedTime * 7.3) * 0.025 + Math.sin(elapsedTime * 19.1) * 0.015
+          ? 1.0 + Math.sin(simTime * 7.3) * 0.025 + Math.sin(simTime * 19.1) * 0.015
           : 1.0;
 
     if (!powerOnline && !surgeGreen) {
@@ -877,17 +1172,16 @@ function bootstrap(): void {
       toolsState.zoomAmount,
     );
 
-    // Subtle lightning flash lighting boost + thunder/breaker micro camera shake
-    lighting.hemiLight.intensity = activePreset.lights.hemiIntensity + weatherState.lightningFlash * 1.45;
-    postProcessing.setLightningExposure(weatherState.lightningFlash);
-    postProcessing.setThermal(toolsState.thermalAmount, elapsedTime);
+    lighting.hemiLight.intensity = activePreset.lights.hemiIntensity + lastWeatherState.lightningFlash * 1.45;
+    postProcessing.setLightningExposure(lastWeatherState.lightningFlash);
+    postProcessing.setThermal(toolsState.thermalAmount, simTime);
 
-    const shakeMag = Math.max(weatherState.shakeAmount * 0.09, breakerShake * 0.055);
+    const shakeMag = isPaused ? 0 : Math.max(lastWeatherState.shakeAmount * 0.09, breakerShake * 0.055);
     const savedCamX = camera.position.x;
     const savedCamY = camera.position.y;
     if (shakeMag > 0.002) {
-      camera.position.x += Math.sin(elapsedTime * 57.0) * shakeMag;
-      camera.position.y += Math.cos(elapsedTime * 49.0) * shakeMag;
+      camera.position.x += Math.sin(simTime * 57.0) * shakeMag;
+      camera.position.y += Math.cos(simTime * 49.0) * shakeMag;
     }
 
     const telemetry = player.getTelemetry();
@@ -895,22 +1189,23 @@ function bootstrap(): void {
       sectorMap.updateHeading(telemetry.headingDeg, telemetry.sector);
     }
 
-    const interactTarget = activePlay ? tower.getInteractableTarget(camera.position, tmpCamDir) : null;
+    const interactTarget = activePlay ? getCombinedInteractTarget(camera.position, tmpCamDir) : null;
 
-    // 2. Half-resolution planar reflection render pass (skip local rain streaks & mist for crispness)
+    // 2. Half/Two-Thirds-res planar reflection render pass
     lake.renderReflection(renderer, scene, camera, [weather.rainMesh, weather.mistGroup]);
 
     // 3. Main Linear HDR pass -> Selective UnrealBloomPass -> Contact AO + ACES + Film Grain -> sRGB
     postProcessing.render(scene, camera);
 
-    // Restore camera after transient micro-shake so player position never drifts
     camera.position.x = savedCamX;
     camera.position.y = savedCamY;
+
+    const objInfo = buildObjectives(gamePhase === 'playing' || gamePhase === 'paused');
 
     hud.update(
       telemetry,
       toolsState.zoomAmount,
-      dt,
+      rawDt,
       {
         calls: renderer.info.render.calls,
         triangles: renderer.info.render.triangles,
@@ -926,6 +1221,9 @@ function bootstrap(): void {
         battery: toolsState.battery,
         powerOnline,
         interactLabel: interactTarget?.label ?? null,
+        objectiveTitle: objInfo.title,
+        objectiveItems: objInfo.items,
+        tutorialHints: objInfo.hints,
       },
     );
   };
@@ -945,6 +1243,7 @@ function bootstrap(): void {
     hud.dispose();
     tools.dispose();
     weather.dispose();
+    compound.dispose();
     tower.dispose();
     landmarks.dispose();
     forest.dispose();

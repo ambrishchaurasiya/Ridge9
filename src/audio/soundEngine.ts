@@ -80,7 +80,8 @@ export class SoundEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private brownBuffer: AudioBuffer | null = null;
   private cricketTimer = 0;
-  private pendingThunders: number[] = [];
+  private paused = false;
+  private pendingThunders: Array<{ delay: number; strength: number }> = [];
 
   public isMuted(): boolean {
     return this.muted;
@@ -89,13 +90,34 @@ export class SoundEngine {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, this.ctx.currentTime, 0.05);
+      this.masterGain.gain.setTargetAtTime(
+        this.muted || this.paused ? 0 : this.masterVolume,
+        this.ctx.currentTime,
+        0.05,
+      );
+    }
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!this.ctx) return;
+    if (this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(
+        this.paused || this.muted ? 0 : this.masterVolume,
+        this.ctx.currentTime,
+        0.04,
+      );
+    }
+    if (paused && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => {});
+    } else if (!paused && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
     }
   }
 
   public setMasterVolume(volume: number): void {
     this.masterVolume = Math.max(0, Math.min(1, volume));
-    if (this.masterGain && this.ctx && !this.muted) {
+    if (this.masterGain && this.ctx && !this.muted && !this.paused) {
       this.masterGain.gain.setTargetAtTime(this.masterVolume, this.ctx.currentTime, 0.06);
     }
   }
@@ -372,8 +394,20 @@ export class SoundEngine {
   }
 
   public updateAmbience(dt: number, state: AmbienceState): void {
-    if (!this.ctx || this.ctx.state !== 'running') return;
+    if (this.paused || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
+
+    // Tick thunder delay queue using simulation dt so pausing freezes lightning/thunder delays!
+    for (let i = this.pendingThunders.length - 1; i >= 0; i--) {
+      const t = this.pendingThunders[i];
+      t.delay -= dt;
+      if (t.delay <= 0) {
+        this.pendingThunders.splice(i, 1);
+        if (!this.playCustomOneShot('thunder', 0.65 * t.strength)) {
+          this.playThunderRoll(t.strength);
+        }
+      }
+    }
 
     const gust = 0.78 + 0.22 * Math.sin(state.elapsedTime * 0.42) + 0.14 * Math.sin(state.elapsedTime * 1.15);
     const windVol = (0.025 + state.windStrength * 0.068) * gust * (state.insideCabin ? 0.58 : 1.0);
@@ -473,14 +507,7 @@ export class SoundEngine {
 
   public scheduleThunder(delaySec: number, strength: number): void {
     if (!this.ctx || !this.sfxGain) return;
-    const tId = window.setTimeout(() => {
-      const idx = this.pendingThunders.indexOf(tId);
-      if (idx >= 0) this.pendingThunders.splice(idx, 1);
-      if (!this.playCustomOneShot('thunder', 0.65 * strength)) {
-        this.playThunderRoll(strength);
-      }
-    }, Math.max(0, delaySec * 1000));
-    this.pendingThunders.push(tId);
+    this.pendingThunders.push({ delay: Math.max(0.05, delaySec), strength });
   }
 
   private playThunderRoll(strength: number): void {
@@ -509,11 +536,43 @@ export class SoundEngine {
     src.stop(now + dur + 0.1);
   }
 
-  public playFootstep(insideCabin: boolean): void {
-    if (!this.ctx || !this.sfxGain) return;
-    if (this.playCustomOneShot('footstep_wood', insideCabin ? 0.34 : 0.42)) return;
+  public playFootstep(insideCabin: boolean, surface: 'wood' | 'ground' = 'wood'): void {
+    if (this.paused || !this.ctx || !this.sfxGain) return;
+    if (surface === 'wood' && this.playCustomOneShot('footstep_wood', insideCabin ? 0.34 : 0.42)) return;
     if (!this.noiseBuffer) return;
     const now = this.ctx.currentTime;
+
+    if (surface === 'ground') {
+      // Crunchy forest dirt / gravel / pine-needle footstep
+      const thud = this.ctx.createOscillator();
+      const tg = this.ctx.createGain();
+      thud.type = 'sine';
+      thud.frequency.setValueAtTime(76 + Math.random() * 18, now);
+      thud.frequency.exponentialRampToValueAtTime(36, now + 0.075);
+      tg.gain.setValueAtTime(0.055, now);
+      tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+      thud.connect(tg);
+      tg.connect(this.sfxGain);
+      thud.start(now);
+      thud.stop(now + 0.09);
+
+      const crunch = this.ctx.createBufferSource();
+      crunch.buffer = this.noiseBuffer;
+      const cf = this.ctx.createBiquadFilter();
+      cf.type = 'bandpass';
+      cf.frequency.setValueAtTime(1650 + Math.random() * 650, now);
+      cf.Q.value = 0.85;
+      const cg = this.ctx.createGain();
+      cg.gain.setValueAtTime(0.0001, now);
+      cg.gain.linearRampToValueAtTime(0.068, now + 0.015);
+      cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+      crunch.connect(cf);
+      cf.connect(cg);
+      cg.connect(this.sfxGain);
+      crunch.start(now);
+      crunch.stop(now + 0.125);
+      return;
+    }
 
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -729,9 +788,6 @@ export class SoundEngine {
   }
 
   public dispose(): void {
-    for (const id of this.pendingThunders) {
-      window.clearTimeout(id);
-    }
     this.pendingThunders = [];
     this.customBuffers.clear();
     if (this.ctx) {

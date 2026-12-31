@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { createRainGlassMaterial } from '../shaders/rainGlassShader';
+import { attachWetWoodShader } from '../shaders/wetWoodShader';
 import { TOWER_DECK_Y, TOWER_GROUND_Y, TOWER_HEIGHT, TOWER_POS } from './constants';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
+import { LANDINGS, STAIR_GAP, STAIR_RAMPS } from './stairsLayout';
 import { getTerrainHeight } from './terrain';
 
 export interface ColliderBox {
@@ -16,23 +18,35 @@ export const TOWER_COLLISION = {
   cabinOuterHalf: 2.55,
   cabinInnerHalf: 2.39,
   doorHalfWidth: 0.58,
+  doorBox: { minX: -0.60, maxX: 0.60, minZ: 2.36, maxZ: 2.58 } as ColliderBox,
   wallColliders: [
+    // Cabin perimeter walls (with open doorway gap at South center)
     { minX: -2.56, maxX: 2.56, minZ: -2.56, maxZ: -2.38 },
     { minX: -2.56, maxX: -2.38, minZ: -2.56, maxZ: 2.56 },
     { minX: 2.38, maxX: 2.56, minZ: -2.56, maxZ: 2.56 },
     { minX: -2.56, maxX: -0.58, minZ: 2.38, maxZ: 2.56 },
     { minX: 0.58, maxX: 2.56, minZ: 2.38, maxZ: 2.56 },
-    { minX: -1.16, maxX: 1.16, minZ: -2.38, maxZ: -1.56 },
-    { minX: -2.38, maxX: -1.48, minZ: 1.48, maxZ: 2.38 },
+    // Interior furniture colliders
+    { minX: -1.16, maxX: 1.16, minZ: -2.38, maxZ: -1.56 }, // North desk
+    { minX: -0.44, maxX: 0.44, minZ: -0.09, maxZ: 0.79 },  // Center Osborne alidade stand
+    { minX: 1.38, maxX: 2.28, minZ: 1.08, maxZ: 2.04 },    // SE cast-iron wood stove & hearth
+    { minX: -2.38, maxX: -1.36, minZ: -0.78, maxZ: 1.24 }, // West sleeping cot
+    { minX: 1.72, maxX: 2.38, minZ: -1.10, maxZ: 0.42 },   // East storage shelf
+    { minX: -2.38, maxX: -1.48, minZ: 1.48, maxZ: 2.38 },  // SW supply crate
   ] as ColliderBox[],
 } as const;
 
-export type CabinInteractableId = 'radio' | 'map' | 'breaker' | 'charger';
+export type CabinInteractableId = 'radio' | 'map' | 'breaker' | 'charger' | 'door' | 'campfire';
 
 export interface TowerBundle {
   group: THREE.Group;
   deckY: number;
+  occluders: THREE.Object3D[];
   searchlightMountLocal: THREE.Vector3;
+  isDoorOpen: () => boolean;
+  setDoorOpen: (open: boolean) => void;
+  toggleDoor: () => boolean;
+  setClockMinutes: (inGameMinutes: number) => void;
   update: (elapsedTime: number, windStrength?: number, rainIntensity?: number) => void;
   applyMood: (windowWarmth: number, lampIntensity: number, zoomAmount: number) => void;
   setPowerState: (online: boolean, surgeGreen?: boolean) => void;
@@ -66,7 +80,13 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   group.name = 'Ridge9LookoutTower';
   group.position.set(TOWER_POS.x, TOWER_DECK_Y, TOWER_POS.z);
 
-  // Full procedural PBR wood, roof shingle, concrete, metal & rubber materials
+  const occluders: THREE.Object3D[] = [];
+  const registerOcc = <T extends THREE.Object3D>(obj: T): T => {
+    occluders.push(obj);
+    return obj;
+  };
+
+  // Full procedural PBR materials (exterior wood gets dynamic wet puddle shader!)
   const timberDark = new THREE.MeshStandardMaterial({
     color: 0x62432c,
     roughnessMap: textures.sidingWood.roughnessMap,
@@ -155,6 +175,16 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     roughness: 0.58,
     metalness: 0.62,
   });
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: 0x222528,
+    roughness: 0.74,
+    metalness: 0.68,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xb58e49,
+    metalness: 0.74,
+    roughness: 0.28,
+  });
   const rubberMat = new THREE.MeshStandardMaterial({
     map: textures.darkRubber.map,
     roughnessMap: textures.darkRubber.roughnessMap,
@@ -165,10 +195,13 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   });
   const glassMat = createRainGlassMaterial();
 
+  // Dynamic exterior wet wood puddle shader (automatically excludes cabin interior floor!)
+  const wetWood = attachWetWoodShader([deckMat, timberDark, timberMid, trimCreamMat, sidingMat], 'ridge9-tower-wet-v1');
+
   const groundLocalY = -TOWER_HEIGHT;
 
   // ---------------------------------------------------------------------------
-  // 1. Substructure: ground-weathered concrete footings, battered legs, bracing
+  // 1. Substructure: concrete footings, battered timber legs, bracing
   // ---------------------------------------------------------------------------
   const bayHeights = [groundLocalY + 0.6, groundLocalY + 6.5, groundLocalY + 12.2, -0.35];
   const halfAt = (localY: number) => {
@@ -189,7 +222,6 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       pier.castShadow = true;
       group.add(pier);
 
-      // Dark moss/soil ground-contact collar right where pier emerges from rock
       const collar = new THREE.Mesh(
         new THREE.BoxGeometry(1.42, 0.36, 1.42),
         new THREE.MeshStandardMaterial({ color: 0x3b352c, roughness: 0.96 }),
@@ -197,7 +229,6 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       collar.position.set(sx * footHalf, terrainLocalY + 0.1, sz * footHalf);
       group.add(collar);
 
-      // Steel shoe bracket anchoring timber column onto concrete pier
       const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.38, 0.56), steelMat);
       shoe.position.set(sx * footHalf, bayHeights[0] + 0.25, sz * footHalf);
       group.add(shoe);
@@ -231,7 +262,6 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       addTimberBeam(group, c0[i], c1[next], 0.14, 0.14, timberMid, false);
       addTimberBeam(group, c0[next], c1[i], 0.14, 0.14, timberMid, false);
 
-      // Steel gusset plate at beam joints
       const gusset = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.46), steelMat);
       gusset.position.copy(c1[i]);
       group.add(gusset);
@@ -243,6 +273,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     const joist = new THREE.Mesh(new THREE.BoxGeometry(8.9, 0.32, 0.22), timberDark);
     joist.position.set(0, -0.34, offset);
     joist.receiveShadow = true;
+    joist.castShadow = true;
     group.add(joist);
   }
   for (const sx of [-1, 1]) {
@@ -259,32 +290,114 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     }
   }
 
-  // Exterior wooden stair flights descending beneath the catwalk
-  const stairFlights = 3;
-  const flightH = (TOWER_HEIGHT - 0.3) / stairFlights;
-  for (let f = 0; f < stairFlights; f++) {
-    const yStart = groundLocalY + f * flightH;
-    const yEnd = yStart + flightH;
-    const steps = 12;
-    const dirSign = f % 2 === 0 ? 1 : -1;
-    const xBase = f % 2 === 0 ? -1.4 : 1.4;
-    const zFlight = 3.15 + (f === 0 ? 0.5 : 0);
+  // ---------------------------------------------------------------------------
+  // 2. Real Walkable Multi-Flight Switchback Wooden Stairs & Landings
+  // ---------------------------------------------------------------------------
+  const addStairPost = (x: number, yBottom: number, z: number, height = 1.08) => {
+    const p = new THREE.Mesh(new THREE.BoxGeometry(0.11, height, 0.11), timberDark);
+    p.position.set(x, yBottom + height * 0.5, z);
+    p.castShadow = true;
+    p.receiveShadow = true;
+    group.add(p);
+  };
 
+  // Diagonal knee braces under Landing 0 anchored cleanly to main tower SE structure (no spindly 18m sticks!)
+  addTimberBeam(group, new THREE.Vector3(2.76, -0.18, 5.40), new THREE.Vector3(2.76, -2.6, 3.85), 0.18, 0.18, timberDark, true);
+  addTimberBeam(group, new THREE.Vector3(1.34, -0.18, 5.40), new THREE.Vector3(1.34, -2.6, 3.85), 0.18, 0.18, timberDark, true);
+
+  // Support stilts under lower landings down to concrete pads/terrain
+  const supportCoords: Array<[number, number, number]> = [
+    [2.78, LANDINGS[1].y - TOWER_DECK_Y, 15.05],
+    [-0.52, LANDINGS[1].y - TOWER_DECK_Y, 15.05],
+    [2.78, LANDINGS[1].y - TOWER_DECK_Y, 13.65],
+    [-0.52, LANDINGS[1].y - TOWER_DECK_Y, 13.65],
+    [-3.05, LANDINGS[2].y - TOWER_DECK_Y, 5.45],
+    [0.92, LANDINGS[2].y - TOWER_DECK_Y, 5.45],
+  ];
+  for (const [sx, syTop, sz] of supportCoords) {
+    const tGroundLocal = getTerrainHeight(TOWER_POS.x + sx, TOWER_POS.z + sz) - TOWER_DECK_Y;
+    const h = syTop - (tGroundLocal - 1.2);
+    if (h > 0.2) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.24, h, 0.24), timberDark);
+      col.position.set(sx, syTop - h * 0.5, sz);
+      col.castShadow = true;
+      col.receiveShadow = true;
+      group.add(col);
+    }
+  }
+
+  // Landings (flush walkable wooden platforms)
+  for (const l of LANDINGS) {
+    const w = l.maxX - l.minX;
+    const d = l.maxZ - l.minZ;
+    const cx = (l.minX + l.maxX) * 0.5;
+    const cz = (l.minZ + l.maxZ) * 0.5;
+    const ly = l.y - TOWER_DECK_Y;
+    const plat = new THREE.Mesh(new THREE.BoxGeometry(w, 0.24, d), deckMat);
+    plat.position.set(cx, ly - 0.12, cz);
+    plat.castShadow = true;
+    plat.receiveShadow = true;
+    group.add(plat);
+    registerOcc(plat);
+
+    // Corner handrail posts
+    addStairPost(l.minX + 0.08, ly, l.minZ + 0.08);
+    addStairPost(l.maxX - 0.08, ly, l.minZ + 0.08);
+    addStairPost(l.minX + 0.08, ly, l.maxZ - 0.08);
+    addStairPost(l.maxX - 0.08, ly, l.maxZ - 0.08);
+  }
+
+  // Outer guardrails along Landing 1 back edge and Landing 2 west edge
+  const addRailSegment = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+    addTimberBeam(group, new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1), 0.08, 0.09, trimCreamMat, true);
+    addTimberBeam(group, new THREE.Vector3(x0, y0 - 0.42, z0), new THREE.Vector3(x1, y1 - 0.42, z1), 0.06, 0.07, timberMid, false);
+  };
+  addRailSegment(-0.55, -6.0 + 1.04, 15.08, 2.80, -6.0 + 1.04, 15.08);
+  addRailSegment(-3.08, -12.0 + 1.04, 4.12, -3.08, -12.0 + 1.04, 5.50);
+  addRailSegment(-3.08, -12.0 + 1.04, 4.12, 0.95, -12.0 + 1.04, 4.12);
+  addRailSegment(2.78, 1.04, 4.28, 2.78, 1.04, 5.50);
+  addRailSegment(1.32, 1.04, 4.28, 1.32, 1.04, 5.50);
+
+  // Build 3 wide stair flights matching STAIR_RAMPS exactly
+  for (const r of STAIR_RAMPS) {
+    const w = r.maxX - r.minX;
+    const cx = (r.minX + r.maxX) * 0.5;
+    const yH = r.yHigh - TOWER_DECK_Y;
+    const yL = r.yLow - TOWER_DECK_Y;
+    const steps = 20;
+
+    // Steps/treads
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
-      const tread = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.08, 1.1), timberMid);
-      tread.position.set(xBase + dirSign * t * 2.8, yStart + t * flightH, zFlight);
+      const z = r.zAtHigh + (r.zAtLow - r.zAtHigh) * t;
+      const y = yH + (yL - yH) * t;
+      const tread = new THREE.Mesh(new THREE.BoxGeometry(w, 0.09, 0.48), deckMat);
+      tread.position.set(cx, y - 0.045, z);
+      tread.castShadow = s % 2 === 0;
+      tread.receiveShadow = true;
       group.add(tread);
     }
-    const landing = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.18, 1.4), timberDark);
-    landing.position.set(xBase + dirSign * 3.1, yEnd, zFlight);
-    group.add(landing);
+
+    // Twin sloped stringer beams underneath treads
+    for (const sx of [r.minX + 0.12, r.maxX - 0.12]) {
+      addTimberBeam(
+        group,
+        new THREE.Vector3(sx, yH - 0.24, r.zAtHigh),
+        new THREE.Vector3(sx, yL - 0.24, r.zAtLow),
+        0.14,
+        0.26,
+        timberDark,
+        true,
+      );
+      // Handrails following stair pitch cleanly
+      addRailSegment(sx, yH + 1.04, r.zAtHigh, sx, yL + 1.04, r.zAtLow);
+    }
   }
 
   // ---------------------------------------------------------------------------
-  // 2. Square Catwalk Deck, Railings & Weathered Metal Corner Brackets
+  // 3. Square Catwalk Deck, Railings (with open South-East stair gap!)
   // ---------------------------------------------------------------------------
-  const catwalkDeck = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.24, 8.8), deckMat);
+  const catwalkDeck = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.24, 8.8), deckMat));
   catwalkDeck.position.set(0, -0.12, 0);
   catwalkDeck.receiveShadow = true;
   catwalkDeck.castShadow = true;
@@ -301,9 +414,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     group.add(fz);
   }
 
-  // Railing posts + steel base mounting brackets + bolt caps
   const railSpan = 4.28;
-  const postPositions = [-4.28, -2.14, 0, 2.14, 4.28];
   const postGeo = new THREE.BoxGeometry(0.13, 1.14, 0.13);
   const bracketGeo = new THREE.BoxGeometry(0.19, 0.14, 0.19);
   const topStrapGeo = new THREE.BoxGeometry(0.17, 0.045, 0.17);
@@ -324,8 +435,12 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     group.add(railStrap);
   };
 
-  for (const px of postPositions) {
-    for (const pz of [-railSpan, railSpan]) addPostWithHardware(px, pz);
+  for (const px of [-4.28, -2.14, 0, 2.14, 4.28]) {
+    addPostWithHardware(px, -railSpan);
+  }
+  // South railing posts frame the open stair gap cleanly!
+  for (const px of [-4.28, -2.14, 0, STAIR_GAP.minX, STAIR_GAP.maxX, 4.28]) {
+    addPostWithHardware(px, railSpan);
   }
   for (const pz of [-2.14, 0, 2.14]) {
     for (const px of [-railSpan, railSpan]) addPostWithHardware(px, pz);
@@ -338,22 +453,37 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     { y: 0.11, h: 0.12, w: 0.07, mat: timberDark },
   ];
   for (const rl of railLevels) {
-    for (const s of [-railSpan, railSpan]) {
-      const rx = new THREE.Mesh(new THREE.BoxGeometry(railSpan * 2 + 0.18, rl.h, rl.w), rl.mat);
-      rx.position.set(0, rl.y, s);
-      rx.castShadow = rl.y > 1.0;
-      rx.receiveShadow = true;
-      group.add(rx);
+    // North, West, East full spans
+    const north = new THREE.Mesh(new THREE.BoxGeometry(railSpan * 2 + 0.18, rl.h, rl.w), rl.mat);
+    north.position.set(0, rl.y, -railSpan);
+    north.castShadow = true;
+    north.receiveShadow = true;
+    group.add(north);
 
-      const rz = new THREE.Mesh(new THREE.BoxGeometry(rl.w, rl.h, railSpan * 2 + 0.18), rl.mat);
-      rz.position.set(s, rl.y, 0);
-      rz.castShadow = rl.y > 1.0;
-      rz.receiveShadow = true;
-      group.add(rz);
+    for (const sx of [-railSpan, railSpan]) {
+      const side = new THREE.Mesh(new THREE.BoxGeometry(rl.w, rl.h, railSpan * 2 + 0.18), rl.mat);
+      side.position.set(sx, rl.y, 0);
+      side.castShadow = true;
+      side.receiveShadow = true;
+      group.add(side);
     }
+
+    // South railing split into West section + East corner section leaving open STAIR_GAP!
+    const wLen = STAIR_GAP.minX - (-railSpan);
+    const sWest = new THREE.Mesh(new THREE.BoxGeometry(wLen, rl.h, rl.w), rl.mat);
+    sWest.position.set(-railSpan + wLen * 0.5, rl.y, railSpan);
+    sWest.castShadow = true;
+    sWest.receiveShadow = true;
+    group.add(sWest);
+
+    const eLen = railSpan - STAIR_GAP.maxX;
+    const sEast = new THREE.Mesh(new THREE.BoxGeometry(eLen, rl.h, rl.w), rl.mat);
+    sEast.position.set(STAIR_GAP.maxX + eLen * 0.5, rl.y, railSpan);
+    sEast.castShadow = true;
+    sEast.receiveShadow = true;
+    group.add(sEast);
   }
 
-  // Corner L-brackets binding top cap rail
   for (const sx of [-railSpan, railSpan]) {
     for (const sz of [-railSpan, railSpan]) {
       const cap = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.095, 0.24), steelMat);
@@ -363,10 +493,11 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Lookout Cabin Interior Floor, Knee Walls, Windows, Mullions, Open Door
+  // 4. Cabin Interior Floor, Shadow-Casting Walls, Mullions, Glass & Hinged Door
   // ---------------------------------------------------------------------------
-  const cabinFloor = new THREE.Mesh(new THREE.BoxGeometry(4.92, 0.04, 4.92), cabinFloorMat);
-  cabinFloor.position.set(0, 0.01, 0);
+  const cabinFloor = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(4.92, 0.06, 4.92), cabinFloorMat));
+  cabinFloor.position.set(0, 0.0, 0);
+  cabinFloor.castShadow = true;
   cabinFloor.receiveShadow = true;
   group.add(cabinFloor);
 
@@ -378,7 +509,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   const headerH = headerTop - headerBottom;
 
   const addKneeSegment = (x: number, z: number, lenX: number, lenZ: number) => {
-    const ext = new THREE.Mesh(new THREE.BoxGeometry(lenX, kneeH, lenZ), sidingMat);
+    const ext = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(lenX, kneeH, lenZ), sidingMat));
     ext.position.set(x, kneeH * 0.5, z);
     ext.castShadow = true;
     ext.receiveShadow = true;
@@ -392,15 +523,16 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     const inwardX = isZWall ? 0 : x > 0 ? -wallThick * 0.45 : wallThick * 0.45;
     const inwardZ = isZWall ? (z > 0 ? -wallThick * 0.45 : wallThick * 0.45) : 0;
     inner.position.set(x + inwardX, kneeH * 0.5, z + inwardZ);
+    inner.castShadow = true;
     inner.receiveShadow = true;
     group.add(inner);
 
-    // Baseboard trim right where walls meet cabin floor
     const baseBoard = new THREE.Mesh(
       new THREE.BoxGeometry(isZWall ? lenX - 0.02 : 0.05, 0.09, isZWall ? 0.05 : lenZ - 0.02),
       timberDark,
     );
     baseBoard.position.set(x + inwardX * 1.15, 0.075, z + inwardZ * 1.15);
+    baseBoard.receiveShadow = true;
     group.add(baseBoard);
 
     const sill = new THREE.Mesh(
@@ -408,6 +540,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       trimCreamMat,
     );
     sill.position.set(x, kneeH + 0.01, z);
+    sill.castShadow = true;
     sill.receiveShadow = true;
     group.add(sill);
   };
@@ -421,7 +554,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   addKneeSegment(0.62 + sideLen * 0.5, wallHalf, sideLen, wallThick);
 
   const addHeader = (x: number, z: number, lx: number, lz: number) => {
-    const h = new THREE.Mesh(new THREE.BoxGeometry(lx, headerH, lz), trimCreamMat);
+    const h = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(lx, headerH, lz), trimCreamMat));
     h.position.set(x, headerBottom + headerH * 0.5, z);
     h.castShadow = true;
     h.receiveShadow = true;
@@ -434,7 +567,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
 
   for (const sx of [-wallHalf, wallHalf]) {
     for (const sz of [-wallHalf, wallHalf]) {
-      const cp = new THREE.Mesh(new THREE.BoxGeometry(0.22, headerTop, 0.22), timberDark);
+      const cp = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.22, headerTop, 0.22), timberDark));
       cp.position.set(sx, headerTop * 0.5, sz);
       cp.castShadow = true;
       cp.receiveShadow = true;
@@ -442,52 +575,57 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     }
   }
 
-  // Panoramic flanking mullions (zero center bar obstructing lake & cabin!)
   const mullionH = headerBottom - kneeH;
   const mullionGeo = new THREE.BoxGeometry(0.08, mullionH, 0.14);
   const mullionZGeo = new THREE.BoxGeometry(0.14, mullionH, 0.08);
   for (const mx of [-1.28, 1.28]) {
-    const mn = new THREE.Mesh(mullionGeo, trimCreamMat);
+    const mn = registerOcc(new THREE.Mesh(mullionGeo, trimCreamMat));
     mn.position.set(mx, kneeH + mullionH * 0.5, -wallHalf);
     mn.castShadow = true;
+    mn.receiveShadow = true;
     group.add(mn);
 
-    // Subtle steel window latch plate at sill junction
     const latch = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.06, 0.17), steelMat);
     latch.position.set(mx, kneeH + 0.05, -wallHalf);
     group.add(latch);
   }
   for (const mz of [-1.28, 1.28]) {
-    const mw = new THREE.Mesh(mullionZGeo, trimCreamMat);
+    const mw = registerOcc(new THREE.Mesh(mullionZGeo, trimCreamMat));
     mw.position.set(-wallHalf, kneeH + mullionH * 0.5, mz);
     mw.castShadow = true;
+    mw.receiveShadow = true;
     group.add(mw);
 
-    const me = new THREE.Mesh(mullionZGeo, trimCreamMat);
+    const me = registerOcc(new THREE.Mesh(mullionZGeo, trimCreamMat));
     me.position.set(wallHalf, kneeH + mullionH * 0.5, mz);
     me.castShadow = true;
+    me.receiveShadow = true;
     group.add(me);
   }
 
   const transomY = 2.18;
   const trN = new THREE.Mesh(new THREE.BoxGeometry(4.92, 0.045, 0.09), trimCreamMat);
   trN.position.set(0, transomY, -wallHalf);
+  trN.castShadow = true;
   group.add(trN);
   for (const sx of [-wallHalf, wallHalf]) {
     const tr = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.045, 4.92), trimCreamMat);
     tr.position.set(sx, transomY, 0);
+    tr.castShadow = true;
     group.add(tr);
   }
 
-  // Door frame jambs, threshold & open weathered red timber door
+  // Door jambs & lintel
   for (const dx of [-0.62, 0.62]) {
-    const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.11, headerBottom, 0.22), trimCreamMat);
+    const jamb = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.11, headerBottom, 0.22), trimCreamMat));
     jamb.position.set(dx, headerBottom * 0.5, wallHalf);
     jamb.castShadow = true;
+    jamb.receiveShadow = true;
     group.add(jamb);
   }
-  const lintel = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.14, 0.22), trimCreamMat);
+  const lintel = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.14, 0.22), trimCreamMat));
   lintel.position.set(0, 2.34, wallHalf);
+  lintel.castShadow = true;
   group.add(lintel);
 
   const southThreshold = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.045, 0.28), steelMat);
@@ -506,42 +644,76 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   addGlass(-1.58, wallHalf, 1.78, 0.02, kneeH + mullionH * 0.5, mullionH);
   addGlass(1.58, wallHalf, 1.78, 0.02, kneeH + mullionH * 0.5, mullionH);
 
+  // Functional Hinged Red Wooden Door with REAL see-through glass window cutout (openable/closable via [E]!)
   const doorPivot = new THREE.Group();
-  doorPivot.position.set(0.62, 0.04, wallHalf + 0.06);
-  doorPivot.rotation.y = Math.PI * 0.62;
-  const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(1.16, 2.24, 0.07), doorRedMat);
-  doorLeaf.position.set(-0.58, 1.12, 0);
-  doorLeaf.castShadow = true;
-  doorLeaf.receiveShadow = true;
-  doorPivot.add(doorLeaf);
-  const doorGlassFrame = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.92, 0.09), trimCreamMat);
-  doorGlassFrame.position.set(-0.58, 1.54, 0);
-  doorPivot.add(doorGlassFrame);
-  const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.8, 0.1), glassMat);
-  doorGlass.position.set(-0.58, 1.54, 0);
+  doorPivot.position.set(0.62, 0.02, wallHalf + 0.06);
+  let doorOpen = true;
+  let doorAngle = Math.PI * 0.62;
+  doorPivot.rotation.y = doorAngle;
+
+  const doorBottomRail = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(1.16, 1.10, 0.075), doorRedMat));
+  doorBottomRail.position.set(-0.58, 0.55, 0);
+  doorBottomRail.castShadow = true;
+  doorBottomRail.receiveShadow = true;
+  doorPivot.add(doorBottomRail);
+
+  const doorTopRail = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.34, 0.075), doorRedMat));
+  doorTopRail.position.set(-0.58, 2.21, 0);
+  doorTopRail.castShadow = true;
+  doorTopRail.receiveShadow = true;
+  doorPivot.add(doorTopRail);
+
+  const doorLeftStile = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.94, 0.075), doorRedMat));
+  doorLeftStile.position.set(-1.04, 1.57, 0);
+  doorLeftStile.castShadow = true;
+  doorLeftStile.receiveShadow = true;
+  doorPivot.add(doorLeftStile);
+
+  const doorRightStile = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.94, 0.075), doorRedMat));
+  doorRightStile.position.set(-0.12, 1.57, 0);
+  doorRightStile.castShadow = true;
+  doorRightStile.receiveShadow = true;
+  doorPivot.add(doorRightStile);
+
+  // Cream window trim molding frames around cutout
+  const trimTop = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.05, 0.095), trimCreamMat);
+  trimTop.position.set(-0.58, 2.02, 0);
+  const trimBot = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.05, 0.095), trimCreamMat);
+  trimBot.position.set(-0.58, 1.12, 0);
+  const trimL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.94, 0.095), trimCreamMat);
+  trimL.position.set(-0.91, 1.57, 0);
+  const trimR = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.94, 0.095), trimCreamMat);
+  trimR.position.set(-0.25, 1.57, 0);
+  doorPivot.add(trimTop, trimBot, trimL, trimR);
+
+  const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.86, 0.025), glassMat);
+  doorGlass.position.set(-0.58, 1.57, 0);
+  doorGlass.renderOrder = 3;
   doorPivot.add(doorGlass);
-  const knob = new THREE.Mesh(
-    new THREE.SphereGeometry(0.045, 10, 8),
-    new THREE.MeshStandardMaterial({ color: 0xc9a659, metalness: 0.78, roughness: 0.28 }),
-  );
-  knob.position.set(-1.02, 1.0, 0.06);
+
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), brassMat);
+  knob.position.set(-1.02, 1.0, 0.065);
   doorPivot.add(knob);
+  const knobIn = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), brassMat);
+  knobIn.position.set(-1.02, 1.0, -0.065);
+  doorPivot.add(knobIn);
   group.add(doorPivot);
 
   // ---------------------------------------------------------------------------
-  // 4. Shingled Roof Overhang, Ceiling, Rafters, Chimney & Anemometer
+  // 5. Shingled Roof Overhang, Ceiling, Rafters, Chimney & Anemometer
   // ---------------------------------------------------------------------------
   const roofRadius = 5.45;
   const roofGeo = new THREE.ConeGeometry(roofRadius, 2.05, 4);
   roofGeo.rotateY(Math.PI / 4);
-  const roof = new THREE.Mesh(roofGeo, roofMat);
+  const roof = registerOcc(new THREE.Mesh(roofGeo, roofMat));
   roof.position.set(0, 3.82, 0);
   roof.castShadow = true;
   roof.receiveShadow = true;
   group.add(roof);
 
-  const ceiling = new THREE.Mesh(new THREE.BoxGeometry(7.65, 0.14, 7.65), timberDark);
+  const ceiling = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(7.65, 0.16, 7.65), timberDark));
   ceiling.position.set(0, 2.86, 0);
+  ceiling.castShadow = true;
   ceiling.receiveShadow = true;
   group.add(ceiling);
 
@@ -567,10 +739,10 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   }
 
   const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 1.65, 10), steelMat);
-  pipe.position.set(-1.65, 4.15, 1.45);
+  pipe.position.set(1.82, 4.15, 1.56);
   group.add(pipe);
   const pipeCap = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.18, 10), steelMat);
-  pipeCap.position.set(-1.65, 5.05, 1.45);
+  pipeCap.position.set(1.82, 5.05, 1.56);
   group.add(pipeCap);
 
   const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 1.35, 8), steelMat);
@@ -585,7 +757,6 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     arm.position.set(Math.cos(a) * 0.27, 0, Math.sin(a) * 0.27);
     arm.rotation.y = -a;
     anemometer.add(arm);
-
     const cup = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 8), steelMat);
     cup.position.set(Math.cos(a) * 0.56, 0, Math.sin(a) * 0.56);
     anemometer.add(cup);
@@ -602,16 +773,13 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   pendantShade.position.set(0, -0.36, 0);
   pendantPivot.add(pendantShade);
   const pendantBulbMat = new THREE.MeshBasicMaterial({ color: 0xffe4ad });
-  const pendantBulb = new THREE.Mesh(
-    new THREE.SphereGeometry(0.06, 10, 8),
-    pendantBulbMat,
-  );
+  const pendantBulb = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), pendantBulbMat);
   pendantBulb.position.set(0, -0.40, 0);
   pendantPivot.add(pendantBulb);
   group.add(pendantPivot);
 
   // ---------------------------------------------------------------------------
-  // 5. Cozy Cabin Interior Props (Wood PBR desk, detailed VHF radio, crate)
+  // 6. North Desk + Clutter + Coffee Mug Rising Steam
   // ---------------------------------------------------------------------------
   const deskGroup = new THREE.Group();
   deskGroup.position.set(0, 0, -1.96);
@@ -625,7 +793,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     roughness: 0.85,
     metalness: 0.03,
   });
-  const deskTop = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.07, 0.78), deskTopMat);
+  const deskTop = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.07, 0.78), deskTopMat));
   deskTop.position.set(0, 0.78, 0);
   deskTop.castShadow = true;
   deskTop.receiveShadow = true;
@@ -633,17 +801,19 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
 
   const apron = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.14, 0.66), timberDark);
   apron.position.set(0, 0.68, 0);
+  apron.castShadow = true;
   deskGroup.add(apron);
   for (const lx of [-1.0, 1.0]) {
     for (const lz of [-0.3, 0.3]) {
       const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.74, 0.08), timberDark);
       leg.position.set(lx, 0.37, lz);
       leg.castShadow = true;
+      leg.receiveShadow = true;
       deskGroup.add(leg);
     }
   }
 
-  // Topographic valley map sheet lying flat on desk
+  // Valley map sheet
   const mapCanvas = document.createElement('canvas');
   mapCanvas.width = 256;
   mapCanvas.height = 192;
@@ -668,14 +838,8 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     mctx.strokeStyle = 'rgba(74,61,47,0.35)';
     mctx.lineWidth = 1;
     for (let g = 1; g < 4; g++) {
-      mctx.beginPath();
-      mctx.moveTo(10 + g * 59, 10);
-      mctx.lineTo(10 + g * 59, 182);
-      mctx.stroke();
-      mctx.beginPath();
-      mctx.moveTo(10, 10 + g * 43);
-      mctx.lineTo(246, 10 + g * 43);
-      mctx.stroke();
+      mctx.beginPath(); mctx.moveTo(10 + g * 59, 10); mctx.lineTo(10 + g * 59, 182); mctx.stroke();
+      mctx.beginPath(); mctx.moveTo(10, 10 + g * 43); mctx.lineTo(246, 10 + g * 43); mctx.stroke();
     }
   }
   const mapTex = new THREE.CanvasTexture(mapCanvas);
@@ -686,39 +850,33 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   );
   mapSheet.rotation.x = -Math.PI / 2;
   mapSheet.position.set(-0.08, 0.82, 0.04);
+  mapSheet.receiveShadow = true;
   deskGroup.add(mapSheet);
 
-  // Detailed USFS VHF radio transceiver (olive enamel casing, rubber feet, dial faceplate, LED, antenna, mic handset)
+  // VHF Radio
   const radioUnit = new THREE.Group();
   radioUnit.position.set(0.76, 0.895, -0.14);
   radioUnit.rotation.y = -0.18;
-
-  const radioBodyMat = new THREE.MeshStandardMaterial({
-    color: 0x5c685f,
-    roughnessMap: textures.darkRubber.roughnessMap,
-    normalMap: textures.darkRubber.normalMap,
-    normalScale: new THREE.Vector2(0.35, 0.35),
-    roughness: 0.72,
-    metalness: 0.25,
-  });
-  const radioBox = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.155, 0.24), radioBodyMat);
+  const radioBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.38, 0.155, 0.24),
+    new THREE.MeshStandardMaterial({
+      color: 0x5c685f,
+      roughnessMap: textures.darkRubber.roughnessMap,
+      roughness: 0.72,
+      metalness: 0.25,
+    }),
+  );
   radioBox.castShadow = true;
   radioBox.receiveShadow = true;
   radioUnit.add(radioBox);
 
-  // Recessed faceplate using procedural frequency-strip & speaker grille canvas texture
   const radioFace = new THREE.Mesh(
     new THREE.BoxGeometry(0.34, 0.125, 0.012),
-    new THREE.MeshStandardMaterial({
-      map: textures.radioFaceMap,
-      roughness: 0.58,
-      metalness: 0.14,
-    }),
+    new THREE.MeshStandardMaterial({ map: textures.radioFaceMap, roughness: 0.58, metalness: 0.14 }),
   );
   radioFace.position.set(0, 0, 0.121);
   radioUnit.add(radioFace);
 
-  // Matte dark rubber knobs
   for (const kx of [0.005, 0.07]) {
     const knobBody = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.019, 0.022, 12), rubberMat);
     knobBody.rotation.x = Math.PI / 2;
@@ -729,52 +887,70 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     knobCap.position.set(kx, -0.028, 0.144);
     radioUnit.add(knobCap);
   }
-
-  // Green standby status LED
-  const radioLed = new THREE.Mesh(
-    new THREE.SphereGeometry(0.009, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0x56f588 }),
-  );
+  const radioLed = new THREE.Mesh(new THREE.SphereGeometry(0.009, 8, 8), new THREE.MeshBasicMaterial({ color: 0x56f588 }));
   radioLed.position.set(0.114, 0.029, 0.129);
   radioUnit.add(radioLed);
-
-  // Rubberized antenna base + whip
   const antBase = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.04, 10), rubberMat);
   antBase.position.set(0.135, 0.095, -0.05);
   radioUnit.add(antBase);
   const radioAnt = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.010, 0.34, 6), steelMat);
   radioAnt.position.set(0.135, 0.27, -0.05);
   radioUnit.add(radioAnt);
-
-  // Side mic handset resting beside unit
   const micBody = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.095, 0.032), rubberMat);
   micBody.position.set(-0.225, -0.042, 0.03);
   micBody.rotation.z = 0.08;
   radioUnit.add(micBody);
-
   deskGroup.add(radioUnit);
 
-  // Enamel coffee mug + red thermos
+  // Coffee mug + rising soft steam wisps
   const mug = new THREE.Mesh(
     new THREE.CylinderGeometry(0.045, 0.04, 0.095, 12),
     new THREE.MeshStandardMaterial({ color: 0xeae5da, roughness: 0.32 }),
   );
   mug.position.set(-0.62, 0.862, 0.08);
+  mug.castShadow = true;
   deskGroup.add(mug);
 
+  const steamWisps: THREE.Mesh[] = [];
+  const steamGeo = new THREE.SphereGeometry(0.022, 6, 6);
+  for (let i = 0; i < 4; i++) {
+    const sMat = new THREE.MeshBasicMaterial({ color: 0xf4f0e8, transparent: true, opacity: 0.22, depthWrite: false });
+    const wisp = new THREE.Mesh(steamGeo, sMat);
+    wisp.position.set(-0.62, 0.94 + i * 0.06, 0.08);
+    deskGroup.add(wisp);
+    steamWisps.push(wisp);
+  }
+
+  // Red thermos
   const thermos = new THREE.Mesh(
     new THREE.CylinderGeometry(0.052, 0.052, 0.26, 12),
     new THREE.MeshStandardMaterial({ color: 0xb13d2e, roughness: 0.42, metalness: 0.24 }),
   );
   thermos.position.set(-0.82, 0.945, -0.12);
+  thermos.castShadow = true;
   deskGroup.add(thermos);
-
   const thermosCap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.053, 0.055, 12), steelMat);
   thermosCap.position.set(-0.82, 1.09, -0.12);
   deskGroup.add(thermosCap);
 
-  // Brass/green banker desk lamp
-  const brassMat = new THREE.MeshStandardMaterial({ color: 0xb58e49, metalness: 0.72, roughness: 0.3 });
+  // Clipboard / logbook on left desk corner
+  const clipboard = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.015, 0.32),
+    new THREE.MeshStandardMaterial({ color: 0x6e4a2f, roughness: 0.85 }),
+  );
+  clipboard.position.set(-0.66, 0.825, -0.18);
+  clipboard.rotation.y = 0.22;
+  deskGroup.add(clipboard);
+  const logPage = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.20, 0.26),
+    new THREE.MeshStandardMaterial({ color: 0xf2ece0, roughness: 0.95 }),
+  );
+  logPage.rotation.x = -Math.PI / 2;
+  logPage.rotation.z = 0.22;
+  logPage.position.set(-0.66, 0.835, -0.18);
+  deskGroup.add(logPage);
+
+  // Banker desk lamp
   const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.03, 12), brassMat);
   lampBase.position.set(-0.95, 0.83, -0.2);
   deskGroup.add(lampBase);
@@ -788,7 +964,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   lampShade.position.set(-0.92, 1.09, -0.16);
   deskGroup.add(lampShade);
 
-  // Thermal Scope Desk Charger Dock sitting between map and VHF radio
+  // Thermal Scope Desk Charger Dock
   const chargerGroup = new THREE.Group();
   chargerGroup.position.set(0.38, 0.815, -0.05);
   const chargerBase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.045, 0.14), rubberMat);
@@ -805,33 +981,295 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
 
   group.add(deskGroup);
 
-  // SW corner wooden supply crate
-  const crate = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.62, 0.84), sidingMat);
+  // ---------------------------------------------------------------------------
+  // 7. Centerpiece Osborne Fire Finder / Alidade (0, 0, 0.35)
+  // ---------------------------------------------------------------------------
+  const alidadeGroup = new THREE.Group();
+  alidadeGroup.position.set(0, 0, 0.35);
+
+  const pedBase = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.86, 0.76), timberDark));
+  pedBase.position.y = 0.43;
+  pedBase.castShadow = true;
+  pedBase.receiveShadow = true;
+  alidadeGroup.add(pedBase);
+  const pedTop = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.07, 0.86), deskTopMat);
+  pedTop.position.y = 0.895;
+  pedTop.castShadow = true;
+  pedTop.receiveShadow = true;
+  alidadeGroup.add(pedTop);
+
+  // Circular azimuth disc + brass rotating sight ring
+  const azRing = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.06, 28), brassMat);
+  azRing.position.y = 0.96;
+  azRing.castShadow = true;
+  alidadeGroup.add(azRing);
+  const azMap = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.065, 28), new THREE.MeshStandardMaterial({ map: mapTex, roughness: 0.7 }));
+  azMap.position.y = 0.962;
+  alidadeGroup.add(azMap);
+
+  const alidadeSpinner = new THREE.Group();
+  alidadeSpinner.position.y = 1.00;
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.02, 0.56), ironMat);
+  alidadeSpinner.add(bar);
+  for (const vz of [-0.26, 0.26]) {
+    const vane = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.14, 0.015), brassMat);
+    vane.position.set(0, 0.075, vz);
+    alidadeSpinner.add(vane);
+  }
+  alidadeGroup.add(alidadeSpinner);
+  group.add(alidadeGroup);
+
+  // ---------------------------------------------------------------------------
+  // 8. Wood-Burning Cast-Iron Stove + Hearth + Flue Pipe + Ember Slit (SE corner)
+  // ---------------------------------------------------------------------------
+  const stoveGroup = new THREE.Group();
+  stoveGroup.position.set(1.82, 0, 1.56);
+
+  const hearth = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.05, 0.86), concreteMat);
+  hearth.position.y = 0.025;
+  hearth.receiveShadow = true;
+  stoveGroup.add(hearth);
+
+  const stoveBody = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.68, 0.54), ironMat));
+  stoveBody.position.y = 0.42;
+  stoveBody.castShadow = true;
+  stoveBody.receiveShadow = true;
+  stoveGroup.add(stoveBody);
+
+  for (const lx of [-0.22, 0.22]) {
+    for (const lz of [-0.2, 0.2]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.06), ironMat);
+      leg.position.set(lx, 0.09, lz);
+      stoveGroup.add(leg);
+    }
+  }
+  // Vertical flue stovepipe reaching straight into ceiling
+  const flue = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 2.15, 12), ironMat);
+  flue.position.y = 1.82;
+  flue.castShadow = true;
+  stoveGroup.add(flue);
+
+  // Faint warm glowing ember slit inside stove door
+  const stoveEmberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.8, 0.55, 0.12) });
+  const emberSlit = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.06), stoveEmberMat);
+  emberSlit.position.set(-0.282, 0.42, 0);
+  emberSlit.rotation.y = -Math.PI / 2;
+  stoveGroup.add(emberSlit);
+
+  // Firewood basket beside stove
+  const woodBasket = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.34), timberDark);
+  woodBasket.position.set(-0.22, 0.20, -0.58);
+  woodBasket.castShadow = true;
+  stoveGroup.add(woodBasket);
+  group.add(stoveGroup);
+
+  // ---------------------------------------------------------------------------
+  // 9. Wooden Sleeping Cot / Bunk with Olive Wool Blanket & Pillow (West side)
+  // ---------------------------------------------------------------------------
+  const cotGroup = new THREE.Group();
+  cotGroup.position.set(-1.88, 0, 0.22);
+
+  const cotFrame = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.12, 1.92), timberDark));
+  cotFrame.position.y = 0.38;
+  cotFrame.castShadow = true;
+  cotFrame.receiveShadow = true;
+  cotGroup.add(cotFrame);
+  for (const lx of [-0.36, 0.36]) {
+    for (const lz of [-0.88, 0.88]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.38, 0.07), timberDark);
+      leg.position.set(lx, 0.19, lz);
+      leg.castShadow = true;
+      cotGroup.add(leg);
+    }
+  }
+  const mattress = new THREE.Mesh(
+    new THREE.BoxGeometry(0.78, 0.16, 1.84),
+    new THREE.MeshStandardMaterial({ color: 0xc2b8a4, roughness: 0.96 }),
+  );
+  mattress.position.y = 0.50;
+  mattress.receiveShadow = true;
+  cotGroup.add(mattress);
+  const blanket = new THREE.Mesh(
+    new THREE.BoxGeometry(0.80, 0.18, 1.24),
+    new THREE.MeshStandardMaterial({ color: 0x45523b, roughness: 0.94 }),
+  );
+  blanket.position.set(0, 0.51, 0.28);
+  blanket.castShadow = true;
+  blanket.receiveShadow = true;
+  cotGroup.add(blanket);
+  const pillow = new THREE.Mesh(
+    new THREE.BoxGeometry(0.56, 0.12, 0.36),
+    new THREE.MeshStandardMaterial({ color: 0xe6dfd2, roughness: 0.95 }),
+  );
+  pillow.position.set(0, 0.62, -0.66);
+  pillow.castShadow = true;
+  cotGroup.add(pillow);
+  group.add(cotGroup);
+
+  // ---------------------------------------------------------------------------
+  // 10. East Equipment Storage Shelf + Clutter (rope, lantern, rations, flashlight, battery)
+  // ---------------------------------------------------------------------------
+  const shelfGroup = new THREE.Group();
+  shelfGroup.position.set(2.06, 0, -0.35);
+
+  for (const sy of [0.18, 0.56, 0.92]) {
+    const plank = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.05, 1.38), timberMid);
+    plank.position.y = sy;
+    plank.castShadow = true;
+    plank.receiveShadow = true;
+    shelfGroup.add(plank);
+  }
+  for (const sz of [-0.64, 0.64]) {
+    for (const sx of [-0.22, 0.22]) {
+      const sp = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.98, 0.05), timberDark);
+      sp.position.set(sx, 0.49, sz);
+      shelfGroup.add(sp);
+    }
+  }
+  // Coiled climbing rope
+  const rope = new THREE.Mesh(
+    new THREE.TorusGeometry(0.14, 0.038, 8, 18),
+    new THREE.MeshStandardMaterial({ color: 0xb08f5a, roughness: 0.95 }),
+  );
+  rope.rotation.x = Math.PI / 2;
+  rope.position.set(0, 0.62, -0.36);
+  shelfGroup.add(rope);
+  // Oil lantern
+  const lanternBody = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 0.16, 10), new THREE.MeshStandardMaterial({ color: 0x8f2d24, roughness: 0.5, metalness: 0.4 }));
+  lanternBody.position.set(0, 1.02, 0.35);
+  shelfGroup.add(lanternBody);
+  const lanternGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.12, 10), new THREE.MeshBasicMaterial({ color: 0xffd07a }));
+  lanternGlass.position.set(0, 1.15, 0.35);
+  shelfGroup.add(lanternGlass);
+  // Canned rations
+  const canMat = new THREE.MeshStandardMaterial({ color: 0xaab0b4, metalness: 0.72, roughness: 0.38 });
+  for (const cz of [-0.08, 0.06, 0.18]) {
+    const can = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.11, 10), canMat);
+    can.position.set(0.05, 0.64, cz);
+    shelfGroup.add(can);
+  }
+  // Flashlight & spare battery pack
+  const flash = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.022, 0.22, 8), rubberMat);
+  flash.rotation.x = Math.PI / 2;
+  flash.position.set(-0.08, 0.97, -0.1);
+  shelfGroup.add(flash);
+  const batt = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 0.18), new THREE.MeshStandardMaterial({ color: 0x3b4852, roughness: 0.65 }));
+  batt.position.set(0, 0.26, 0.25);
+  shelfGroup.add(batt);
+  group.add(shelfGroup);
+
+  // SW supply crate
+  const crate = registerOcc(new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.62, 0.84), sidingMat));
   crate.position.set(-1.93, 0.34, 1.93);
   crate.castShadow = true;
   crate.receiveShadow = true;
   group.add(crate);
   const crateLid = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.06, 0.9), timberDark);
   crateLid.position.set(-1.93, 0.66, 1.93);
+  crateLid.castShadow = true;
   group.add(crateLid);
 
-  // Wall-mounted Breaker Panel inside cabin on SW corner post facing center (easy to spot & reset!)
+  // Red Fire Extinguisher mounted near SE doorway post
+  const extTank = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.075, 0.075, 0.44, 12),
+    new THREE.MeshStandardMaterial({ color: 0xc22b20, roughness: 0.36, metalness: 0.35 }),
+  );
+  extTank.position.set(0.82, 0.72, 2.28);
+  extTank.castShadow = true;
+  group.add(extTank);
+  const extTop = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.035, 0.1, 8), ironMat);
+  extTop.position.set(0.82, 0.98, 2.28);
+  group.add(extTop);
+
+  // Hanging yellow rain jacket on solid NE corner post (never blocks windows!)
+  const coatGroup = new THREE.Group();
+  coatGroup.position.set(2.26, 1.56, -2.26);
+  coatGroup.rotation.y = -Math.PI * 0.75;
+  const pegRail = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.08, 0.05), timberDark);
+  pegRail.position.set(0, 0.16, 0);
+  coatGroup.add(pegRail);
+  const jacketMat = new THREE.MeshStandardMaterial({ color: 0xd4a428, roughness: 0.52 });
+  const jacketBody = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.64, 0.12), jacketMat);
+  jacketBody.position.set(0, -0.22, 0.06);
+  jacketBody.castShadow = true;
+  const jacketSleeveL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.44, 0.10), jacketMat);
+  jacketSleeveL.position.set(-0.20, -0.18, 0.06);
+  jacketSleeveL.rotation.z = 0.16;
+  const jacketSleeveR = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.44, 0.10), jacketMat);
+  jacketSleeveR.position.set(0.20, -0.18, 0.06);
+  jacketSleeveR.rotation.z = -0.16;
+  const jacketCollar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 0.12), new THREE.MeshStandardMaterial({ color: 0x3b2c1a, roughness: 0.85 }));
+  jacketCollar.position.set(0, 0.11, 0.06);
+  coatGroup.add(jacketBody, jacketSleeveL, jacketSleeveR, jacketCollar);
+  group.add(coatGroup);
+
+  // ---------------------------------------------------------------------------
+  // 11. Animated Wall Clock centered on solid door transom header (live Shift Clock!)
+  // ---------------------------------------------------------------------------
+  const clockCanvas = document.createElement('canvas');
+  clockCanvas.width = 256;
+  clockCanvas.height = 256;
+  const cCtx = clockCanvas.getContext('2d');
+  if (cCtx) {
+    cCtx.fillStyle = '#f2ebdc';
+    cCtx.fillRect(0, 0, 256, 256);
+    cCtx.translate(128, 128);
+    for (let i = 0; i < 60; i++) {
+      const ang = (i / 60) * Math.PI * 2;
+      const major = i % 5 === 0;
+      cCtx.strokeStyle = major ? '#1d1c1a' : '#6c665d';
+      cCtx.lineWidth = major ? 5 : 2;
+      cCtx.beginPath();
+      cCtx.moveTo(Math.sin(ang) * (major ? 90 : 102), -Math.cos(ang) * (major ? 90 : 102));
+      cCtx.lineTo(Math.sin(ang) * 114, -Math.cos(ang) * 114);
+      cCtx.stroke();
+    }
+  }
+  const clockTex = new THREE.CanvasTexture(clockCanvas);
+  clockTex.colorSpace = THREE.SRGBColorSpace;
+
+  const clockGroup = new THREE.Group();
+  clockGroup.position.set(0.0, 2.48, wallHalf - 0.10);
+  clockGroup.rotation.y = Math.PI; // Faces inward (-Z)
+
+  const clockRim = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.055, 24), ironMat);
+  clockRim.rotation.x = Math.PI / 2;
+  clockGroup.add(clockRim);
+  const clockFace = new THREE.Mesh(new THREE.CircleGeometry(0.168, 24), new THREE.MeshStandardMaterial({ map: clockTex, roughness: 0.78 }));
+  clockFace.position.z = 0.03;
+  clockGroup.add(clockFace);
+
+  const hourPivot = new THREE.Group();
+  hourPivot.position.z = 0.038;
+  const hourHand = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.09, 0.01), ironMat);
+  hourHand.position.y = 0.038;
+  hourPivot.add(hourHand);
+  clockGroup.add(hourPivot);
+
+  const minPivot = new THREE.Group();
+  minPivot.position.z = 0.044;
+  const minHand = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.128, 0.01), ironMat);
+  minHand.position.y = 0.055;
+  minPivot.add(minHand);
+  clockGroup.add(minPivot);
+  group.add(clockGroup);
+
+  // ---------------------------------------------------------------------------
+  // 12. Breaker Panel (SW corner) & Floating Warm Cabin Dust Motes
+  // ---------------------------------------------------------------------------
   const breakerGroup = new THREE.Group();
   breakerGroup.position.set(-2.22, 1.32, 2.22);
   breakerGroup.rotation.y = Math.PI * 0.75;
-
   const breakerBox = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.52, 0.14), steelMat);
   breakerBox.castShadow = true;
   breakerGroup.add(breakerBox);
-
   const breakerTrim = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.42, 0.03), rubberMat);
   breakerTrim.position.set(0, 0, 0.072);
   breakerGroup.add(breakerTrim);
 
-  // Flip lever (rotates UP when online, DOWN when tripped!)
   const breakerLeverPivot = new THREE.Group();
   breakerLeverPivot.position.set(0, -0.02, 0.09);
-  const leverArm = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.035), new THREE.MeshStandardMaterial({ color: 0xd9a441, roughness: 0.42, metalness: 0.5 }));
+  const leverArm = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.035), brassMat);
   leverArm.position.set(0, 0.06, 0.02);
   breakerLeverPivot.add(leverArm);
   breakerGroup.add(breakerLeverPivot);
@@ -851,10 +1289,35 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   const breakerHalo = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), breakerHaloMat);
   breakerHalo.position.set(0, 0.14, 0.095);
   breakerGroup.add(breakerHalo);
-
   group.add(breakerGroup);
 
-  // 4 Pinned Reference Baseline Snapshot Cards along East knee wall showing normal N/E/S/W silhouettes
+  // Subtle floating dust motes illuminated inside cabin lamp / sunset beam
+  const moteCount = 65;
+  const motePos = new Float32Array(moteCount * 3);
+  const moteBase: Array<[number, number, number]> = [];
+  for (let i = 0; i < moteCount; i++) {
+    const mx = (Math.sin(i * 12.7) * 0.5) * 4.2;
+    const my = 0.6 + ((i * 0.73) % 2.0);
+    const mz = (Math.cos(i * 7.9) * 0.5) * 4.2;
+    motePos[i * 3] = mx;
+    motePos[i * 3 + 1] = my;
+    motePos[i * 3 + 2] = mz;
+    moteBase.push([mx, my, mz]);
+  }
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+  const moteMat = new THREE.PointsMaterial({
+    color: 0xffe4b8,
+    size: 0.032,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const dustMotes = new THREE.Points(moteGeo, moteMat);
+  group.add(dustMotes);
+
+  // 4 Pinned Reference Baseline Snapshot Cards along East knee wall
   const snapshotTexList: THREE.CanvasTexture[] = [];
   const createSnapshotCard = (label: string, drawScene: (ctx: CanvasRenderingContext2D) => void, zPos: number, rotZ: number) => {
     const c = document.createElement('canvas');
@@ -880,73 +1343,108 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     );
     card.position.set(2.365, 0.56, zPos);
     card.rotation.y = -Math.PI / 2;
-    card.rotation.x = 0;
     card.rotation.z = rotZ;
     group.add(card);
   };
-
   createSnapshotCard('N • CABIN A3', (ctx) => {
     ctx.fillStyle = '#47657a'; ctx.fillRect(10, 62, 140, 36);
     ctx.fillStyle = '#33483b'; ctx.beginPath(); ctx.moveTo(10, 62); ctx.lineTo(58, 36); ctx.lineTo(102, 48); ctx.lineTo(150, 32); ctx.lineTo(150, 62); ctx.fill();
     ctx.fillStyle = '#a87d56'; ctx.fillRect(72, 56, 18, 10);
     ctx.fillStyle = '#ffcf7a'; ctx.fillRect(75, 60, 4, 3); ctx.fillRect(83, 60, 4, 3);
-    ctx.fillStyle = '#75563b'; ctx.fillRect(80, 66, 3, 14);
-  }, -0.95, 0.04);
-
+  }, -1.55, 0.04);
   createSnapshotCard('E • TOWER B4', (ctx) => {
     ctx.fillStyle = '#3d5144'; ctx.beginPath(); ctx.moveTo(10, 98); ctx.lineTo(80, 46); ctx.lineTo(150, 98); ctx.fill();
     ctx.strokeStyle = '#d44c3d'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.moveTo(76, 62); ctx.lineTo(80, 18); ctx.lineTo(84, 62); ctx.stroke();
     ctx.fillStyle = '#ff3d2e'; ctx.beginPath(); ctx.arc(80, 18, 3.5, 0, Math.PI * 2); ctx.fill();
-  }, -0.32, -0.05);
-
+  }, 0.62, -0.05);
   createSnapshotCard('S • ROAD C2', (ctx) => {
     ctx.fillStyle = '#3b4e38'; ctx.fillRect(10, 52, 140, 46);
     ctx.strokeStyle = '#be8f61'; ctx.lineWidth = 6;
     ctx.beginPath(); ctx.moveTo(75, 98); ctx.quadraticCurveTo(96, 76, 58, 60); ctx.stroke();
-    ctx.strokeStyle = '#e6e2d8'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(64, 84); ctx.lineTo(88, 84); ctx.stroke();
-  }, 0.32, 0.03);
-
+  }, 0.98, 0.03);
   createSnapshotCard('W • CLIFF C1', (ctx) => {
     ctx.fillStyle = '#334237'; ctx.fillRect(10, 64, 140, 34);
     ctx.fillStyle = '#8e7f70'; ctx.fillRect(36, 40, 74, 24);
-    ctx.fillStyle = '#6f6256'; ctx.fillRect(48, 30, 82, 16);
-    ctx.fillStyle = '#524942'; ctx.fillRect(30, 62, 62, 18);
-  }, 0.95, -0.03);
+  }, -1.92, -0.03);
 
-  // Track power/surge visual state
   let powerOnline = true;
   let surgeActive = false;
+  let lastRainIntensity = 0;
 
-  // Interactable anchor coordinates in local tower space
   const interactTargets: Array<{ id: CabinInteractableId; label: string; local: THREE.Vector3; maxDist: number }> = [
-    { id: 'radio', label: 'Use VHF Radio [R]', local: new THREE.Vector3(0.76, 0.92, -2.06), maxDist: 3.1 },
-    { id: 'map', label: 'Inspect Sector Map [M]', local: new THREE.Vector3(-0.08, 0.84, -1.92), maxDist: 3.1 },
-    { id: 'charger', label: 'Charge Thermal Scope [E]', local: new THREE.Vector3(0.38, 0.86, -2.00), maxDist: 3.0 },
-    { id: 'breaker', label: 'Reset Breaker Panel [E]', local: new THREE.Vector3(-2.12, 1.32, 2.12), maxDist: 3.4 },
+    { id: 'radio', label: '[E] Use VHF Radio (R)', local: new THREE.Vector3(0.76, 0.92, -2.06), maxDist: 3.1 },
+    { id: 'map', label: '[E] Open Sector Map (M)', local: new THREE.Vector3(-0.08, 0.84, -1.92), maxDist: 3.1 },
+    { id: 'charger', label: '[E] Charge Thermal Scope', local: new THREE.Vector3(0.38, 0.86, -2.00), maxDist: 3.0 },
+    { id: 'breaker', label: '[E] Flip Breaker Panel', local: new THREE.Vector3(-2.12, 1.32, 2.12), maxDist: 3.4 },
+    { id: 'door', label: '[E] Close Door', local: new THREE.Vector3(0.0, 1.25, 2.48), maxDist: 3.2 },
   ];
   const tmpTargetWorld = new THREE.Vector3();
   const tmpToTarget = new THREE.Vector3();
 
   void TOWER_GROUND_Y;
 
-  let lastRainIntensity = 0;
-
   return {
     group,
     deckY: TOWER_DECK_Y,
+    occluders,
     searchlightMountLocal,
+    isDoorOpen: () => doorOpen,
+    setDoorOpen(open: boolean) {
+      doorOpen = open;
+    },
+    toggleDoor() {
+      doorOpen = !doorOpen;
+      return doorOpen;
+    },
+    setClockMinutes(inGameMinutes: number) {
+      const hours = (inGameMinutes / 60) % 12;
+      const mins = inGameMinutes % 60;
+      hourPivot.rotation.z = -(hours / 12) * Math.PI * 2;
+      minPivot.rotation.z = -(mins / 60) * Math.PI * 2;
+    },
     update(elapsedTime: number, windStrength = 0.4, rainIntensity = 0) {
       lastRainIntensity = rainIntensity;
-      anemometer.rotation.y += (0.02 + windStrength * 0.065);
+      wetWood.setWeather(rainIntensity, elapsedTime);
+      anemometer.rotation.y += 0.02 + windStrength * 0.065;
+      alidadeSpinner.rotation.y = Math.sin(elapsedTime * 0.14) * 0.15;
 
-      // Subtle hanging cabin lamp cord sway during wind gusts / storms
+      // Smoothly swing hinged cabin door toward open or closed angle
+      const targetAngle = doorOpen ? Math.PI * 0.62 : 0.0;
+      doorAngle += (targetAngle - doorAngle) * 0.16;
+      doorPivot.rotation.y = doorAngle;
+
+      // Hanging pendant lamp sway during gusts
       const swayAmp = 0.015 + windStrength * 0.055;
       pendantPivot.rotation.z = Math.sin(elapsedTime * 1.65) * swayAmp;
       pendantPivot.rotation.x = Math.cos(elapsedTime * 1.25 + 0.8) * swayAmp * 0.65;
 
-      // Animated rain streaks on cabin glass panes
+      // Coffee mug rising steam wisps
+      steamWisps.forEach((w, i) => {
+        const rise = (elapsedTime * 0.28 + i * 0.12) % 0.48;
+        w.position.y = 0.92 + rise;
+        w.position.x = -0.62 + Math.sin(elapsedTime * 1.8 + i * 2.1) * (0.015 + rise * 0.05);
+        w.scale.setScalar(0.8 + rise * 2.2);
+        (w.material as THREE.MeshBasicMaterial).opacity = Math.max(0.0, 0.22 * (1 - rise / 0.48));
+      });
+
+      // Floating warm dust motes drifting inside cabin
+      const mp = moteGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < moteCount; i++) {
+        const [bx, by, bz] = moteBase[i];
+        mp.setXYZ(
+          i,
+          bx + Math.sin(elapsedTime * 0.28 + i * 1.7) * 0.16,
+          by + Math.sin(elapsedTime * 0.19 + i * 0.9) * 0.12,
+          bz + Math.cos(elapsedTime * 0.24 + i * 1.3) * 0.16,
+        );
+      }
+      mp.needsUpdate = true;
+
+      // Subtle stove ember pulse
+      const ep = 0.72 + Math.sin(elapsedTime * 6.5) * 0.28;
+      stoveEmberMat.color.setRGB(1.8 * ep, 0.55 * ep, 0.12 * ep);
+
       glassMat.uniforms.uTime.value = elapsedTime;
 
       if (!powerOnline) {
@@ -967,36 +1465,31 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       surgeActive = surgeGreen;
       breakerLeverPivot.rotation.x = online ? 0.42 : -0.68;
       chargerLedMat.color.setHex(online ? 0xffb84d : 0x332010);
-      if (!online) {
-        pendantBulbMat.color.setHex(0x3a3228);
-      }
+      if (!online) pendantBulbMat.color.setHex(0x3a3228);
     },
     getInteractableTarget(worldPos: THREE.Vector3, worldDir: THREE.Vector3) {
-      // Only active when inside the cabin
-      const lx = worldPos.x - TOWER_POS.x;
-      const lz = worldPos.z - TOWER_POS.z;
-      if (Math.abs(lx) > 2.45 || Math.abs(lz) > 2.45) return null;
-
       let best: { id: CabinInteractableId; label: string; score: number } | null = null;
+      const insideCab =
+        Math.abs(worldPos.x - TOWER_POS.x) < 2.55 &&
+        Math.abs(worldPos.z - TOWER_POS.z) < 2.55 &&
+        Math.abs(worldPos.y - (TOWER_DECK_Y + 1.5)) < 2.2;
+
       for (const item of interactTargets) {
+        if (!insideCab && item.id !== 'door') continue;
         tmpTargetWorld.copy(item.local).add(group.position);
         tmpToTarget.subVectors(tmpTargetWorld, worldPos);
         const dist = tmpToTarget.length();
         if (dist > item.maxDist) continue;
         tmpToTarget.normalize();
         const dot = tmpToTarget.dot(worldDir);
-        const minDot = item.id === 'breaker' ? 0.72 : 0.84;
+        const minDot = item.id === 'breaker' || item.id === 'door' ? 0.72 : 0.84;
         if (dot < minDot) continue;
         const score = dot - dist * 0.06;
         if (!best || score > best.score) {
-          best = {
-            id: item.id,
-            label:
-              item.id === 'breaker' && powerOnline
-                ? 'Breaker Panel (ONLINE)'
-                : item.label,
-            score,
-          };
+          let label = item.label;
+          if (item.id === 'breaker' && powerOnline) label = 'Breaker Panel (ONLINE)';
+          else if (item.id === 'door') label = doorOpen ? '[E] Close Door' : '[E] Open Door';
+          best = { id: item.id, label, score };
         }
       }
       return best ? { id: best.id, label: best.label } : null;
@@ -1005,8 +1498,8 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       const binoClear = 1 - Math.min(1, zoomAmount * 1.15);
       glassMat.uniforms.uBaseOpacity.value = (0.04 + windowWarmth * 0.03) * binoClear + 0.012 * (1 - binoClear);
       glassMat.uniforms.uWarmth.value = windowWarmth * binoClear;
-      // Clear rain beads cleanly while peering through binoculars!
       glassMat.uniforms.uRainIntensity.value = lastRainIntensity * binoClear;
+      moteMat.opacity = 0.25 + windowWarmth * 0.28;
 
       if (!surgeActive) {
         const lit = powerOnline ? Math.min(1, lampIntensity / 8.0) : 0;
@@ -1019,15 +1512,15 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     },
     dispose() {
       mapTex.dispose();
+      moteGeo.dispose();
+      moteMat.dispose();
+      steamGeo.dispose();
       snapshotTexList.forEach((t) => t.dispose());
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
-          if (Array.isArray(obj.material)) {
-            obj.material.forEach((m) => m.dispose());
-          } else {
-            obj.material.dispose();
-          }
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
         }
       });
     },

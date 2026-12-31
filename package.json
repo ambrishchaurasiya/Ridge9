@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.6.0",
   "description": "Ridge 9 — Atmospheric Fire Lookout Night Anomaly Game",
+  "author": "AMBRISOFT",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {

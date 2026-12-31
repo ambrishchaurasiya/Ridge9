@@ -16,6 +16,8 @@ export interface QualityPresetSpec {
   label: string;
   pixelRatioCap: number;
   shadowMapSize: number;
+  indoorShadowMapSize: number; // 0 = disabled
+  searchlightShadows: boolean;
   reflectionsEnabled: boolean;
   reflectionScale: number;
   rainDropCount: number;
@@ -28,6 +30,8 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     label: 'LOW',
     pixelRatioCap: 1.0,
     shadowMapSize: 512,
+    indoorShadowMapSize: 0,
+    searchlightShadows: false,
     reflectionsEnabled: false,
     reflectionScale: 0.25,
     rainDropCount: 500,
@@ -38,8 +42,10 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     label: 'MEDIUM',
     pixelRatioCap: 1.25,
     shadowMapSize: 1024,
+    indoorShadowMapSize: 512,
+    searchlightShadows: true,
     reflectionsEnabled: true,
-    reflectionScale: 0.35,
+    reflectionScale: 0.40,
     rainDropCount: 900,
     weatherEffectsEnabled: true,
   },
@@ -48,8 +54,10 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     label: 'HIGH',
     pixelRatioCap: 1.5,
     shadowMapSize: 2048,
+    indoorShadowMapSize: 512,
+    searchlightShadows: true,
     reflectionsEnabled: true,
-    reflectionScale: 0.5,
+    reflectionScale: 0.65,
     rainDropCount: 1400,
     weatherEffectsEnabled: true,
   },
@@ -57,7 +65,9 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     tier: 'ultra',
     label: 'ULTRA',
     pixelRatioCap: 2.0,
-    shadowMapSize: 2048,
+    shadowMapSize: 4096,
+    indoorShadowMapSize: 1024,
+    searchlightShadows: true,
     reflectionsEnabled: true,
     reflectionScale: 0.75,
     rainDropCount: 1600,

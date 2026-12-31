@@ -22,12 +22,16 @@ export function createGameOverlays(
   container: HTMLElement,
   callbacks: {
     onResume: () => void;
+    onSaveGame: () => void;
     onOpenSettings: () => void;
     onRestart: () => void;
     onNextShift: () => void;
     onReturnMenu: () => void;
+    onQuitDesktop?: () => void;
   },
 ): GameOverlaysController {
+  const showQuit = Boolean(window.ridge9Desktop?.isElectron && callbacks.onQuitDesktop);
+
   // 1. Pause Menu (Esc)
   const pauseWrap = document.createElement('div');
   pauseWrap.className = 'modal-overlay hidden';
@@ -37,15 +41,17 @@ export function createGameOverlays(
       <div class="modal-kicker">RIDGE 9 • SHIFT PAUSED</div>
       <div class="modal-title" style="margin-bottom:14px;">PAUSED</div>
       <div class="pause-controls-list">
-        <span>WASD</span> Move &nbsp;·&nbsp; <span>RMB</span> Binoculars<br/>
-        <span>T</span> Thermal Scope &nbsp;·&nbsp; <span>F</span> Searchlight<br/>
+        <span>WASD</span> Move &nbsp;·&nbsp; <span>SHIFT</span> Sprint &nbsp;·&nbsp; <span>C</span> Crouch &nbsp;·&nbsp; <span>SPACE</span> Jump<br/>
+        <span>RMB</span> Binoculars &nbsp;·&nbsp; <span>T</span> Thermal &nbsp;·&nbsp; <span>F</span> Searchlight<br/>
         <span>R</span> Radio &nbsp;·&nbsp; <span>M</span> Sector Map &nbsp;·&nbsp; <span>E</span> Interact
       </div>
       <div class="status-btn-stack">
-        <button type="button" class="entry-btn" id="pause-resume-btn">Resume Watch</button>
+        <button type="button" class="entry-btn" id="pause-resume-btn">Resume</button>
+        <button type="button" class="secondary-btn pause-save-btn" id="pause-save-btn">Save Game</button>
         <button type="button" class="secondary-btn" id="pause-settings-btn">Settings</button>
         <button type="button" class="secondary-btn" id="pause-restart-btn">Restart Shift</button>
-        <button type="button" class="secondary-btn" id="pause-menu-btn">Return to Menu</button>
+        <button type="button" class="secondary-btn" id="pause-menu-btn">Main Menu</button>
+        ${showQuit ? '<button type="button" class="secondary-btn menu-quit-btn" id="pause-quit-btn">Quit to Desktop</button>' : ''}
       </div>
     </div>
   `;
@@ -66,6 +72,10 @@ export function createGameOverlays(
     e.stopPropagation();
     callbacks.onResume();
   });
+  pauseWrap.querySelector('#pause-save-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    callbacks.onSaveGame();
+  });
   pauseWrap.querySelector('#pause-settings-btn')?.addEventListener('click', (e) => {
     e.stopPropagation();
     callbacks.onOpenSettings();
@@ -77,6 +87,10 @@ export function createGameOverlays(
   pauseWrap.querySelector('#pause-menu-btn')?.addEventListener('click', (e) => {
     e.stopPropagation();
     callbacks.onReturnMenu();
+  });
+  pauseWrap.querySelector('#pause-quit-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    callbacks.onQuitDesktop?.();
   });
 
   let pauseOpen = false;

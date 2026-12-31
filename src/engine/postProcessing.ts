@@ -156,13 +156,13 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
         return (2.0 * uCameraNear * uCameraFar) / (uCameraFar + uCameraNear - ndc * (uCameraFar - uCameraNear));
       }
 
-      // Noise-free lightweight near-field Contact AO (deepens cabin corners, desk & radio crevices)
+      // Noise-free lightweight near-field Contact AO (deepens cabin corners, furniture, stairs & ground props)
       float computeContactAO(vec2 uv) {
         float dCenter = readLinearDepth(uv);
-        if (dCenter > 22.0) return 1.0;
+        if (dCenter > 28.0) return 1.0;
 
         vec2 texel = 1.0 / max(uResolution, vec2(1.0));
-        float rad = mix(4.5, 1.6, clamp(dCenter / 18.0, 0.0, 1.0));
+        float rad = mix(5.5, 1.8, clamp(dCenter / 24.0, 0.0, 1.0));
         float occ = 0.0;
 
         vec2 offsets[8];
@@ -178,12 +178,12 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
         for (int i = 0; i < 8; i++) {
           float dSample = readLinearDepth(uv + offsets[i] * texel * rad);
           float diff = dCenter - dSample;
-          if (diff > 0.015 && diff < 1.35) {
-            occ += smoothstep(0.015, 0.22, diff) * (1.0 - smoothstep(0.55, 1.35, diff));
+          if (diff > 0.012 && diff < 1.55) {
+            occ += smoothstep(0.012, 0.24, diff) * (1.0 - smoothstep(0.65, 1.55, diff));
           }
         }
-        float distFade = 1.0 - smoothstep(6.0, 20.0, dCenter);
-        return 1.0 - clamp((occ / 8.0) * 1.45 * uAoStrength * distFade, 0.0, 0.42);
+        float distFade = 1.0 - smoothstep(8.0, 26.0, dCenter);
+        return 1.0 - clamp((occ / 8.0) * 1.65 * uAoStrength * distFade, 0.0, 0.52);
       }
 
       void main() {
@@ -289,34 +289,39 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
       uniforms.uBrightness.value = Math.max(0.8, Math.min(1.3, brightness));
     },
     setQualityTier(tier: QualityTier) {
+      let aoTarget = 0.0;
       if (tier === 'low') {
         bloomEnabled = false;
         aoEnabled = false;
         grainEnabled = false;
+        aoTarget = 0.0;
       } else if (tier === 'medium') {
         bloomEnabled = true;
         bloomPass.strength = 0.24;
-        aoEnabled = false;
+        aoEnabled = true;
         grainEnabled = true;
+        aoTarget = 0.26;
       } else if (tier === 'high') {
         bloomEnabled = true;
         bloomPass.strength = 0.30;
         aoEnabled = true;
         grainEnabled = true;
+        aoTarget = 0.42;
       } else {
         bloomEnabled = true;
         bloomPass.strength = 0.36;
         aoEnabled = true;
         grainEnabled = true;
+        aoTarget = 0.48;
       }
-      uniforms.uAoStrength.value = aoEnabled ? 0.30 : 0.0;
+      uniforms.uAoStrength.value = aoEnabled ? aoTarget : 0.0;
       uniforms.uGrainStrength.value = grainEnabled ? 0.022 : 0.0;
     },
     setQualityEffectsEnabled(enabled: boolean) {
       bloomEnabled = enabled;
       aoEnabled = enabled;
       grainEnabled = enabled;
-      uniforms.uAoStrength.value = enabled ? 0.30 : 0.0;
+      uniforms.uAoStrength.value = enabled ? 0.42 : 0.0;
       uniforms.uGrainStrength.value = enabled ? 0.022 : 0.0;
     },
     dispose() {

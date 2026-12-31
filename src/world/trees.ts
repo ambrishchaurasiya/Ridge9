@@ -203,9 +203,11 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
   const rng = mulberry32(90210);
   const tmpNormal = new THREE.Vector3();
 
-  // Strict sightline clearing so NO tree blocks landmarks from the catwalk
+  // Strict sightline clearing so NO tree blocks landmarks or ground compound from the catwalk
   const isClearCorridor = (x: number, z: number): boolean => {
-    if (Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z) < 24) return true;
+    if (Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z) < 27) return true;
+    // Ground overlook bench & trail view toward lake
+    if (Math.hypot(x - -23.5, z - -16.5) < 9.5) return true;
 
     // North shore cabin yard + direct lake-side sightline strip
     if (Math.hypot(x - LANDMARKS.cabin.x, z - LANDMARKS.cabin.z) < 25) return true;
@@ -391,7 +393,7 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
           vec3 fViewDir = normalize(vFolWorldPos - cameraPosition);
           float backScatter = pow(clamp(dot(fViewDir, normalize(uSssLightDir)), 0.0, 1.0), 3.2);
           float wrapGlow = 0.22 + 0.78 * backScatter;
-          totalEmissiveRadiance += diffuseColor.rgb * uSssColor * (wrapGlow * uSssStrength * uSssFactor * 0.55);
+          totalEmissiveRadiance += diffuseColor.rgb * uSssColor * (wrapGlow * uSssStrength * uSssFactor * 0.72);
           `,
         );
     };
@@ -559,7 +561,7 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
   rockInst.instanceMatrix.needsUpdate = true;
   if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
   rockInst.receiveShadow = true;
-  rockInst.castShadow = true;
+  rockInst.castShadow = false;
   group.add(rockInst);
 
   // ---------------------------------------------------------------------------

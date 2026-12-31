@@ -3,6 +3,9 @@ export interface InputState {
   backward: boolean;
   left: boolean;
   right: boolean;
+  sprint: boolean;
+  crouch: boolean;
+  jump: boolean;
   zoomHeld: boolean;
   pointerLocked: boolean;
   isDragging: boolean;
@@ -31,6 +34,9 @@ export class InputManager {
     backward: false,
     left: false,
     right: false,
+    sprint: false,
+    crouch: false,
+    jump: false,
     zoomHeld: false,
     pointerLocked: false,
     isDragging: false,
@@ -75,6 +81,12 @@ export class InputManager {
       this.state.left = true;
     } else if (e.code === 'KeyD' || e.code === 'ArrowRight' || key === 'd') {
       this.state.right = true;
+    } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      this.state.sprint = true;
+    } else if (e.code === 'KeyC' || e.code === 'ControlLeft' || e.code === 'ControlRight' || key === 'c') {
+      this.state.crouch = true;
+    } else if (e.code === 'Space') {
+      this.state.jump = true;
     } else if (e.code === 'KeyF' || key === 'f') {
       if (this.canFireToggle('KeyF')) this.callbacks.onToggleSearchlight?.();
     } else if (e.code === 'KeyT' || key === 't') {
@@ -119,6 +131,12 @@ export class InputManager {
       this.state.left = false;
     } else if (e.code === 'KeyD' || e.code === 'ArrowRight' || key === 'd') {
       this.state.right = false;
+    } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      this.state.sprint = false;
+    } else if (e.code === 'KeyC' || e.code === 'ControlLeft' || e.code === 'ControlRight' || key === 'c') {
+      this.state.crouch = false;
+    } else if (e.code === 'Space') {
+      this.state.jump = false;
     }
   };
 
@@ -178,6 +196,9 @@ export class InputManager {
     this.state.backward = false;
     this.state.left = false;
     this.state.right = false;
+    this.state.sprint = false;
+    this.state.crouch = false;
+    this.state.jump = false;
     this.state.isDragging = false;
     if (this.state.zoomHeld) {
       this.state.zoomHeld = false;

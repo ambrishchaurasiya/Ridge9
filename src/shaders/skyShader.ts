@@ -188,53 +188,59 @@ export function createSkyMaterial(initialSunDir: THREE.Vector3): THREE.ShaderMat
           sky += haloCol * earthshine;
         }
 
-        // Twinkling starfield visible at twilight/night
-        float starMask = uStarIntensity * smoothstep(0.03, 0.24, dir.y) * (1.0 - smoothstep(0.55, 0.95, uCloudiness));
+        // Twinkling starfield visible at twilight/night with crisper contrast & richer Milky Way dust band
+        float starMask = uStarIntensity * smoothstep(0.025, 0.22, dir.y) * (1.0 - smoothstep(0.55, 0.94, uCloudiness));
         if (starMask > 0.01) {
-          float s1 = starsLayer(dir, 145.0, 0.965);
-          float s2 = starsLayer(dir + vec3(0.17, 0.0, 0.29), 260.0, 0.978) * 0.7;
-          // Subtle Milky Way faint dust band arching overhead
-          float mwBand = exp(-pow((dir.x * 0.7 + dir.z * 0.35 - 0.18), 2.0) * 14.0) * smoothstep(0.1, 0.5, dir.y);
-          float mwNoise = fbm4(dir.xz * 3.5 + vec2(2.1, -1.4));
-          vec3 starsCol = vec3(0.86, 0.91, 1.0) * (s1 * 1.4 + s2 * 0.9) + vec3(0.20, 0.26, 0.40) * mwBand * mwNoise * 0.22;
+          float s1 = starsLayer(dir, 145.0, 0.958);
+          float s2 = starsLayer(dir + vec3(0.17, 0.0, 0.29), 260.0, 0.974) * 0.8;
+          // Rich arched Milky Way dust band with subtle warm-blue core variation
+          float mwBand = exp(-pow((dir.x * 0.72 + dir.z * 0.34 - 0.16), 2.0) * 11.5) * smoothstep(0.08, 0.45, dir.y);
+          float mwNoise = fbm4(dir.xz * 3.8 + vec2(2.1, -1.4));
+          float mwDust = smoothstep(0.32, 0.78, fbm4(dir.xz * 7.5 - vec2(0.8, 3.2)));
+          vec3 mwColor = mix(vec3(0.22, 0.30, 0.48), vec3(0.42, 0.38, 0.54), mwDust * 0.45);
+          vec3 starsCol = vec3(0.90, 0.94, 1.0) * (s1 * 1.75 + s2 * 1.05) + mwColor * mwBand * mwNoise * 0.34;
           sky += starsCol * starMask;
         }
 
-        // Dual-layer drifting clouds: high wispy cirrus + thicker low valley/ridge clouds
+        // Dual-layer drifting clouds: high wispy cirrus + richer low ridge deck with silver-lining rims
         if (dir.y > 0.015) {
           float tMove = uTime * uCloudSpeed;
           vec2 domeUv = dir.xz / (dir.y + 0.15);
 
-          // Active key scatter direction (sun when up, moon at night)
           vec3 activeLightDir = uSunIntensity >= uMoonIntensity ? sunDir : moonDir;
           float lightAlign = max(dot(dir, activeLightDir), 0.0);
+          float stormFactor = smoothstep(0.62, 0.92, uCloudiness);
 
           // Layer 1: High wispy cirrus streaks
           vec2 cirrusUv = domeUv * vec2(0.75, 1.45) + vec2(tMove * 0.004, -tMove * 0.0018);
           float c1 = fbm4(cirrusUv * 1.6);
-          float cirrusMask = smoothstep(0.56 - uCloudiness * 0.12, 0.86, c1)
+          float cirrusMask = smoothstep(0.54 - uCloudiness * 0.12, 0.85, c1)
                            * smoothstep(0.02, 0.16, dir.y)
                            * (1.0 - smoothstep(0.65, 0.96, dir.y));
           vec3 cirrusCol = mix(uCloudShadowColor, uCloudLitColor, 0.62 + 0.38 * pow(lightAlign, 2.0));
-          sky = mix(sky, cirrusCol, cirrusMask * (0.20 + uCloudiness * 0.18));
+          sky = mix(sky, cirrusCol, cirrusMask * (0.22 + uCloudiness * 0.18));
 
-          // Layer 2: Thicker low drifting ridge clouds with warmly/coolly lit rims
+          // Layer 2: Volumetric-feeling ridge clouds with dark storm undersides & bright silver-lining edges
           vec2 lowUv = domeUv * 0.62 + vec2(tMove * 0.0095, tMove * 0.0038);
           float c2 = fbm4(lowUv * 2.1);
-          float c2Edge = fbm4((lowUv + activeLightDir.xz * 0.09) * 2.1);
-          float thresh = mix(0.66, 0.26, uCloudiness);
-          float lowMask = smoothstep(thresh, thresh + 0.26, c2)
+          float c2Edge = fbm4((lowUv + activeLightDir.xz * 0.095) * 2.1);
+          float thresh = mix(0.66, 0.25, uCloudiness);
+          float lowMask = smoothstep(thresh, thresh + 0.25, c2)
                         * smoothstep(0.015, 0.14, dir.y);
-          float rimLight = clamp((c2 - c2Edge) * 2.8 + 0.45, 0.0, 1.0);
-          float sunEdge = pow(lightAlign, 3.0) * 0.55;
-          vec3 lowCol = mix(uCloudShadowColor, uCloudLitColor, clamp(rimLight * 0.72 + sunEdge, 0.0, 1.0));
-          float lowOpacity = lowMask * mix(0.45, 0.92, uCloudiness);
+          float densityShade = smoothstep(thresh, thresh + 0.45, c2);
+          float rimLight = clamp((c2 - c2Edge) * 3.1 + 0.42, 0.0, 1.0);
+          float silverLining = pow(lightAlign, 4.0) * (1.0 - smoothstep(0.55, 0.95, lowMask)) * 0.95;
+          vec3 underside = uCloudShadowColor * mix(0.95, 0.68, stormFactor * densityShade);
+          vec3 lowCol = mix(underside, uCloudLitColor, clamp(rimLight * 0.72 + pow(lightAlign, 3.0) * 0.45, 0.0, 1.0));
+          lowCol += uCloudLitColor * silverLining * (0.65 - stormFactor * 0.28);
+          float lowOpacity = lowMask * mix(0.46, 0.94, uCloudiness);
           sky = mix(sky, lowCol, lowOpacity);
         }
 
-        // Smooth atmospheric horizon blend so mountains & fog dissolve with zero seam
-        float horizonBlend = exp(-abs(dir.y) * 14.0);
-        sky = mix(sky, uHorizonColor, horizonBlend * 0.42);
+        // Smooth warm atmospheric horizon scattering band so peaks dissolve seamlessly into fog
+        float horizonBlend = exp(-abs(dir.y) * 12.0);
+        vec3 warmBand = mix(uHorizonColor, uMieColor, uSunIntensity * 0.28);
+        sky = mix(sky, warmBand, horizonBlend * 0.46);
 
         gl_FragColor = vec4(sky, 1.0);
       }

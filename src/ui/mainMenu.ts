@@ -1,10 +1,12 @@
 import {
   SHIFT_DEFINITIONS,
   SHIFT_ORDER,
+  formatClockFromMinutes,
   formatDuration,
   loadEndlessRecord,
   type ShiftId,
 } from '../gameplay/shiftClock';
+import { loadSavedGame } from '../gameplay/saveSystem';
 
 export interface MainMenuController {
   setVisible: (visible: boolean) => void;
@@ -14,6 +16,7 @@ export interface MainMenuController {
 
 export interface MainMenuCallbacks {
   onStartShift: (shiftId: ShiftId) => void;
+  onContinueShift?: () => void;
   onOpenSettings: () => void;
   onQuitDesktop?: () => void;
 }
@@ -39,6 +42,15 @@ export function createMainMenu(
   const shiftPanel = document.createElement('div');
   shiftPanel.className = 'shift-select-panel';
   shiftPanel.id = 'shift-select-panel';
+
+  const continueBtn = document.createElement('button');
+  continueBtn.type = 'button';
+  continueBtn.id = 'menu-continue-btn';
+  continueBtn.className = 'entry-btn menu-continue-btn hidden';
+  continueBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    callbacks.onContinueShift?.();
+  });
 
   const recordLine = document.createElement('div');
   recordLine.className = 'shift-record-line';
@@ -94,13 +106,23 @@ export function createMainMenu(
   const hints = document.createElement('div');
   hints.className = 'entry-controls';
   hints.innerHTML =
-    '<span>WASD</span> Move &nbsp;·&nbsp; <span>RMB</span> Binoculars &nbsp;·&nbsp; <span>T</span> Thermal &nbsp;·&nbsp; <span>F</span> Searchlight &nbsp;·&nbsp; <span>R</span> Radio &nbsp;·&nbsp; <span>M</span> Map &nbsp;·&nbsp; <span>E</span> Interact';
+    '<span>WASD</span> Move &nbsp;·&nbsp; <span>SHIFT</span> Sprint &nbsp;·&nbsp; <span>C</span> Crouch &nbsp;·&nbsp; <span>RMB</span> Binoculars &nbsp;·&nbsp; <span>R</span> Radio &nbsp;·&nbsp; <span>E</span> Interact';
 
-  shiftPanel.append(buttonsWrap, actionsRow, recordLine, hints);
+  shiftPanel.append(continueBtn, buttonsWrap, actionsRow, recordLine, hints);
   overlay.append(titleWrap, shiftPanel);
   container.appendChild(overlay);
 
   const refreshRecords = () => {
+    const save = loadSavedGame();
+    if (save && callbacks.onContinueShift) {
+      const def = SHIFT_DEFINITIONS[save.shiftId];
+      const timeLabel = formatClockFromMinutes(save.inGameMinutes);
+      continueBtn.textContent = `CONTINUE SHIFT — ${def.title.toUpperCase()} (${timeLabel})`;
+      continueBtn.classList.remove('hidden');
+    } else {
+      continueBtn.classList.add('hidden');
+    }
+
     const rec = loadEndlessRecord();
     if (rec.bestSeconds > 0 || rec.bestReports > 0) {
       recordLine.textContent = `ENDLESS BEST: ${formatDuration(rec.bestSeconds)} • ${rec.bestReports} REPORTS`;

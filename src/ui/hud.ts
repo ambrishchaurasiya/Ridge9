@@ -5,6 +5,17 @@ export interface RenderStats {
   triangles: number;
 }
 
+export interface ObjectiveItem {
+  text: string;
+  done: boolean;
+}
+
+export interface TutorialKeyHint {
+  key: string;
+  label: string;
+  used: boolean;
+}
+
 export interface GameplayHudState {
   visible: boolean;
   shiftLabel: string;
@@ -15,6 +26,9 @@ export interface GameplayHudState {
   battery: number;
   powerOnline: boolean;
   interactLabel: string | null;
+  objectiveTitle?: string;
+  objectiveItems?: ObjectiveItem[];
+  tutorialHints?: TutorialKeyHint[];
 }
 
 export interface HudController {
@@ -27,6 +41,7 @@ export interface HudController {
     gameplay?: GameplayHudState,
   ) => void;
   showMoodToast: (label: string, id: number) => void;
+  showToast: (text: string, durationMs?: number) => void;
   showDispatchSubtitle: (text: string, durationMs?: number) => void;
   toggleFps: () => boolean;
   setFpsVisible: (visible: boolean) => void;
@@ -64,6 +79,16 @@ export function createHud(container: HTMLElement): HudController {
     </div>
   `;
 
+  // Top-left Active Objective Pill (sits neatly underneath shift clock)
+  const objectivePill = document.createElement('div');
+  objectivePill.className = 'hud-objective-pill hidden';
+  objectivePill.id = 'hud-objective-pill';
+
+  // Bottom unobtrusive Tutorial key-hint bar
+  const tutorialBar = document.createElement('div');
+  tutorialBar.className = 'hud-tutorial-bar hidden';
+  tutorialBar.id = 'hud-tutorial-bar';
+
   // Top-right subtle thermal battery pill (visible when thermal active or low)
   const thermalPill = document.createElement('div');
   thermalPill.className = 'hud-thermal-pill hidden';
@@ -74,7 +99,7 @@ export function createHud(container: HTMLElement): HudController {
     <span class="hud-thermal-pct" id="hud-thermal-pct">100%</span>
   `;
 
-  // Brief mood preset switch toast
+  // Brief mood preset / save / boundary toast
   const moodToast = document.createElement('div');
   moodToast.className = 'hud-mood-toast';
   moodToast.id = 'hud-mood-toast';
@@ -151,11 +176,13 @@ export function createHud(container: HTMLElement): HudController {
     bino,
     compass,
     shiftBadge,
+    objectivePill,
     thermalPill,
     moodToast,
     reticle,
     interactPrompt,
     subtitleEl,
+    tutorialBar,
     fpsEl,
   );
 
@@ -172,6 +199,8 @@ export function createHud(container: HTMLElement): HudController {
   let lastHeading = '';
   let lastSector = '';
   let lastTrustKey = '';
+  let lastObjKey = '';
+  let lastHintKey = '';
 
   return {
     update(
@@ -229,6 +258,47 @@ export function createHud(container: HTMLElement): HudController {
             lastTrustKey = trustKey;
           }
 
+          // Active Objective Pill
+          const items = gameplay.objectiveItems ?? [];
+          if (items.length > 0 || gameplay.objectiveTitle) {
+            const objKey = `${gameplay.objectiveTitle ?? ''}|${items.map((o) => `${o.done ? '1' : '0'}:${o.text}`).join('|')}`;
+            if (objKey !== lastObjKey) {
+              const header = gameplay.objectiveTitle
+                ? `<div class="hud-obj-title">${gameplay.objectiveTitle}</div>`
+                : '';
+              const rows = items
+                .map(
+                  (o) =>
+                    `<div class="hud-obj-row${o.done ? ' done' : ''}"><span class="hud-obj-check">${o.done ? '✓' : '○'}</span><span>${o.text}</span></div>`,
+                )
+                .join('');
+              objectivePill.innerHTML = header + rows;
+              lastObjKey = objKey;
+            }
+            objectivePill.classList.remove('hidden');
+          } else {
+            objectivePill.classList.add('hidden');
+          }
+
+          // Unobtrusive bottom Tutorial key-hint bar (fades used hints & hides once all used)
+          const hints = gameplay.tutorialHints ?? [];
+          const remaining = hints.filter((h) => !h.used);
+          if (hints.length > 0 && remaining.length > 0 && zoomAmount < 0.25) {
+            const hintKey = hints.map((h) => `${h.used ? '1' : '0'}:${h.key}`).join('|');
+            if (hintKey !== lastHintKey) {
+              tutorialBar.innerHTML = hints
+                .map(
+                  (h) =>
+                    `<span class="tut-chip${h.used ? ' used' : ''}"><kbd>${h.key}</kbd>${h.label}</span>`,
+                )
+                .join('');
+              lastHintKey = hintKey;
+            }
+            tutorialBar.classList.remove('hidden');
+          } else {
+            tutorialBar.classList.add('hidden');
+          }
+
           thermalPill.classList.remove('hidden');
           thermalFillEl.style.width = `${Math.round(gameplay.battery)}%`;
           thermalFillEl.classList.toggle('low', gameplay.battery < 25);
@@ -236,6 +306,8 @@ export function createHud(container: HTMLElement): HudController {
           thermalPctEl.textContent = `${Math.round(gameplay.battery)}%`;
         } else {
           thermalPill.classList.add('hidden');
+          objectivePill.classList.add('hidden');
+          tutorialBar.classList.add('hidden');
         }
 
         const thermalVisible = showPlayHud && gameplay.thermalAmount > 0.02;
@@ -284,6 +356,14 @@ export function createHud(container: HTMLElement): HudController {
         fpsEl.textContent = '0 DC';
         frameAccum = 0.4;
       }
+    },
+    showToast(text: string, durationMs = 2400) {
+      moodToast.textContent = text;
+      moodToast.classList.add('visible');
+      window.clearTimeout(toastTimeout);
+      toastTimeout = window.setTimeout(() => {
+        moodToast.classList.remove('visible');
+      }, durationMs);
     },
     showDispatchSubtitle(text: string, durationMs = 5200) {
       subtitleEl.textContent = text;

@@ -373,6 +373,7 @@ export interface LightingRig {
   fog: THREE.FogExp2;
   getCurrentPreset: () => TimeOfDayPreset;
   setShadowQuality: (mapSize: number) => void;
+  setIndoorShadowQuality: (mapSize: number) => void;
   applyPreset: (id: TimeOfDayId, skyMat: THREE.ShaderMaterial, iblScene: THREE.Scene) => TimeOfDayPreset;
   dispose: () => void;
 }
@@ -408,6 +409,7 @@ export function createLightingRig(
   sunLight.shadow.camera.bottom = -shadowExtent;
   sunLight.shadow.bias = -0.00045;
   sunLight.shadow.normalBias = 0.048;
+  sunLight.shadow.radius = 2.8;
   scene.add(sunLight, sunLight.target);
 
   const hemiLight = new THREE.HemisphereLight(0x94bce4, 0x865d3f, 1.08);
@@ -420,15 +422,21 @@ export function createLightingRig(
   rimLight.castShadow = false;
   scene.add(rimLight);
 
-  // Cozy warm tungsten overhead cabin pendant bulb (scales automatically at twilight/night/storm)
-  const cabinFillLight = new THREE.PointLight(0xffc680, 1.2, 16, 1.55);
-  cabinFillLight.position.set(towerCenter.x, towerDeckY + 2.30, towerCenter.z - 0.35);
-  cabinFillLight.castShadow = false;
+  // Cozy warm tungsten overhead cabin pendant bulb (castShadow blocks light behind solid cabin walls!)
+  const cabinFillLight = new THREE.PointLight(0xffc680, 1.2, 12.5, 1.75);
+  cabinFillLight.position.set(towerCenter.x, towerDeckY + 2.28, towerCenter.z - 0.35);
+  cabinFillLight.castShadow = true;
+  cabinFillLight.shadow.mapSize.set(512, 512);
+  cabinFillLight.shadow.camera.near = 0.15;
+  cabinFillLight.shadow.camera.far = 13;
+  cabinFillLight.shadow.bias = -0.002;
+  cabinFillLight.shadow.normalBias = 0.045;
+  cabinFillLight.shadow.radius = 2.4;
   scene.add(cabinFillLight);
 
-  // Focused desk lamp tungsten pool over the map, mug, thermos & USFS VHF radio
-  const deskLampLight = new THREE.PointLight(0xffb45c, 0.8, 7.0, 1.65);
-  deskLampLight.position.set(towerCenter.x - 0.92, towerDeckY + 1.06, towerCenter.z - 2.12);
+  // Focused desk lamp tungsten pool tightened so zero glow leaks outside solid knee walls
+  const deskLampLight = new THREE.PointLight(0xffb45c, 0.8, 3.8, 2.2);
+  deskLampLight.position.set(towerCenter.x - 0.92, towerDeckY + 1.06, towerCenter.z - 2.08);
   deskLampLight.castShadow = false;
   scene.add(deskLampLight);
 
@@ -523,7 +531,7 @@ export function createLightingRig(
     fog,
     getCurrentPreset: () => currentPreset,
     setShadowQuality(mapSize: number) {
-      const clamped = Math.max(512, Math.min(2048, Math.round(mapSize)));
+      const clamped = Math.max(512, Math.min(4096, Math.round(mapSize)));
       if (sunLight.shadow.mapSize.x === clamped && sunLight.shadow.mapSize.y === clamped) return;
       sunLight.shadow.mapSize.set(clamped, clamped);
       if (sunLight.shadow.map) {
@@ -531,6 +539,21 @@ export function createLightingRig(
         sunLight.shadow.map = null;
       }
       sunLight.shadow.needsUpdate = true;
+    },
+    setIndoorShadowQuality(mapSize: number) {
+      if (mapSize <= 0) {
+        cabinFillLight.castShadow = false;
+        return;
+      }
+      cabinFillLight.castShadow = true;
+      const clamped = Math.max(256, Math.min(1024, Math.round(mapSize)));
+      if (cabinFillLight.shadow.mapSize.x === clamped && cabinFillLight.shadow.mapSize.y === clamped) return;
+      cabinFillLight.shadow.mapSize.set(clamped, clamped);
+      if (cabinFillLight.shadow.map) {
+        cabinFillLight.shadow.map.dispose();
+        cabinFillLight.shadow.map = null;
+      }
+      cabinFillLight.shadow.needsUpdate = true;
     },
     applyPreset,
     dispose() {
