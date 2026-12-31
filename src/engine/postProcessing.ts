@@ -19,6 +19,7 @@ export interface PostProcessingPipeline {
   setGrading: (params: ColorGradingParams) => void;
   setThermal: (amount: number, time: number) => void;
   setLightningExposure: (flash: number) => void;
+  setBrightness: (brightness: number) => void;
   setQualityTier: (tier: QualityTier) => void;
   setQualityEffectsEnabled: (enabled: boolean) => void;
   dispose: () => void;
@@ -80,6 +81,7 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
     uCameraNear: { value: 0.1 },
     uCameraFar: { value: 2200.0 },
     uExposure: { value: 1.0 },
+    uBrightness: { value: 1.0 },
     uLightning: { value: 0.0 },
     uLift: { value: new THREE.Vector3(0, 0, 0) },
     uGamma: { value: new THREE.Vector3(1, 1, 1) },
@@ -112,6 +114,7 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
       uniform float uCameraNear;
       uniform float uCameraFar;
       uniform float uExposure;
+      uniform float uBrightness;
       uniform float uLightning;
       uniform vec3 uLift;
       uniform vec3 uGamma;
@@ -187,7 +190,7 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
         vec3 rawHdr = texture2D(tDiffuse, vUv).rgb;
         float ao = uAoStrength > 0.005 ? computeContactAO(vUv) : 1.0;
 
-        float effExposure = uExposure * (1.0 + uLightning * 0.65);
+        float effExposure = uExposure * uBrightness * (1.0 + uLightning * 0.65);
         vec3 hdr = rawHdr * ao * effExposure;
         vec3 mapped = acesFilm(max(hdr, vec3(0.0)));
 
@@ -281,6 +284,9 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
     },
     setLightningExposure(flash: number) {
       currentLightning = Math.max(0, Math.min(1, flash));
+    },
+    setBrightness(brightness: number) {
+      uniforms.uBrightness.value = Math.max(0.8, Math.min(1.3, brightness));
     },
     setQualityTier(tier: QualityTier) {
       if (tier === 'low') {

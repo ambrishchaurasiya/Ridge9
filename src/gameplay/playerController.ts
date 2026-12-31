@@ -26,6 +26,8 @@ export class PlayerController {
   public readonly camera: THREE.PerspectiveCamera;
   public yaw = 0; // 0 = looking North (-Z) straight over the desk & lake toward the cabin
   public pitch = -0.055; // Slight natural downward gaze across the valley
+  public sensitivityScale = 1.0;
+  public invertY = false;
 
   private posX: number = TOWER_POS.x;
   private posZ: number = TOWER_POS.z + 0.35; // Center-south inside cabin facing North
@@ -44,9 +46,10 @@ export class PlayerController {
   }
 
   public applyLookDelta(dx: number, dy: number, fovScale: number): void {
-    const sens = BASE_MOUSE_SENS * fovScale;
+    const sens = BASE_MOUSE_SENS * this.sensitivityScale * fovScale;
+    const ySign = this.invertY ? -1 : 1;
     this.yaw -= dx * sens;
-    this.pitch = Math.max(MIN_PITCH, Math.min(MAX_PITCH, this.pitch - dy * sens));
+    this.pitch = Math.max(MIN_PITCH, Math.min(MAX_PITCH, this.pitch - dy * sens * ySign));
   }
 
   public setPose(x: number, z: number, yawDeg: number, pitchDeg: number): void {

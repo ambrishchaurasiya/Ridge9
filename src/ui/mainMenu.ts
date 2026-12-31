@@ -12,9 +12,15 @@ export interface MainMenuController {
   dispose: () => void;
 }
 
+export interface MainMenuCallbacks {
+  onStartShift: (shiftId: ShiftId) => void;
+  onOpenSettings: () => void;
+  onQuitDesktop?: () => void;
+}
+
 export function createMainMenu(
   container: HTMLElement,
-  onStartShift: (shiftId: ShiftId) => void,
+  callbacks: MainMenuCallbacks,
 ): MainMenuController {
   const overlay = document.createElement('div');
   overlay.className = 'entry-overlay';
@@ -52,9 +58,37 @@ export function createMainMenu(
     `;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      onStartShift(id);
+      callbacks.onStartShift(id);
     });
     buttonsWrap.appendChild(btn);
+  }
+
+  const actionsRow = document.createElement('div');
+  actionsRow.className = 'menu-utility-row';
+
+  const settingsBtn = document.createElement('button');
+  settingsBtn.type = 'button';
+  settingsBtn.id = 'menu-settings-btn';
+  settingsBtn.className = 'menu-util-btn';
+  settingsBtn.textContent = 'SETTINGS';
+  settingsBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    callbacks.onOpenSettings();
+  });
+  actionsRow.appendChild(settingsBtn);
+
+  // Only show QUIT on Electron desktop builds
+  if (window.ridge9Desktop?.isElectron && callbacks.onQuitDesktop) {
+    const quitBtn = document.createElement('button');
+    quitBtn.type = 'button';
+    quitBtn.id = 'menu-quit-btn';
+    quitBtn.className = 'menu-util-btn menu-quit-btn';
+    quitBtn.textContent = 'QUIT';
+    quitBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      callbacks.onQuitDesktop?.();
+    });
+    actionsRow.appendChild(quitBtn);
   }
 
   const hints = document.createElement('div');
@@ -62,7 +96,7 @@ export function createMainMenu(
   hints.innerHTML =
     '<span>WASD</span> Move &nbsp;·&nbsp; <span>RMB</span> Binoculars &nbsp;·&nbsp; <span>T</span> Thermal &nbsp;·&nbsp; <span>F</span> Searchlight &nbsp;·&nbsp; <span>R</span> Radio &nbsp;·&nbsp; <span>M</span> Map &nbsp;·&nbsp; <span>E</span> Interact';
 
-  shiftPanel.append(buttonsWrap, recordLine, hints);
+  shiftPanel.append(buttonsWrap, actionsRow, recordLine, hints);
   overlay.append(titleWrap, shiftPanel);
   container.appendChild(overlay);
 

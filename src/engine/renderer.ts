@@ -3,9 +3,18 @@ import * as THREE from 'three';
 export interface RendererBundle {
   renderer: THREE.WebGLRenderer;
   canvas: HTMLCanvasElement;
+  dispose: () => void;
 }
 
-export function createRenderer(canvas: HTMLCanvasElement): RendererBundle {
+export interface RendererCallbacks {
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
+}
+
+export function createRenderer(
+  canvas: HTMLCanvasElement,
+  callbacks?: RendererCallbacks,
+): RendererBundle {
   const gl = canvas.getContext('webgl2', {
     antialias: true,
     alpha: false,
@@ -25,7 +34,7 @@ export function createRenderer(canvas: HTMLCanvasElement): RendererBundle {
     powerPreference: 'high-performance',
   });
 
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   // ACES Filmic tone mapping & linear->sRGB encoding run EXACTLY ONCE inside
   // src/engine/postProcessing.ts so HDR scene output is never double-tone-mapped.
@@ -36,5 +45,23 @@ export function createRenderer(canvas: HTMLCanvasElement): RendererBundle {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.setClearColor(0xdca97e, 1);
 
-  return { renderer, canvas };
+  const handleLost = (e: Event) => {
+    e.preventDefault();
+    callbacks?.onContextLost?.();
+  };
+  const handleRestored = () => {
+    callbacks?.onContextRestored?.();
+  };
+
+  canvas.addEventListener('webglcontextlost', handleLost, false);
+  canvas.addEventListener('webglcontextrestored', handleRestored, false);
+
+  return {
+    renderer,
+    canvas,
+    dispose() {
+      canvas.removeEventListener('webglcontextlost', handleLost, false);
+      canvas.removeEventListener('webglcontextrestored', handleRestored, false);
+    },
+  };
 }

@@ -18,6 +18,7 @@ export interface InputCallbacks {
   onDebugSpawnEvent?: () => void;
   onToggleFps?: () => void;
   onToggleMute?: () => void;
+  onToggleFullscreen?: () => void;
   onSelectMood?: (id: 1 | 2 | 3 | 4 | 5) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onMouseDelta?: (dx: number, dy: number) => void;
@@ -53,6 +54,14 @@ export class InputManager {
   private readonly handleKeyDown = (e: KeyboardEvent) => {
     const key = e.key.toLowerCase();
     const code = e.code || key;
+    if (code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight' || code === 'Space') {
+      e.preventDefault();
+    }
+    if (code === 'F11') {
+      e.preventDefault();
+      if (!e.repeat && this.canFireToggle('F11')) this.callbacks.onToggleFullscreen?.();
+      return;
+    }
     if (e.repeat || this.heldKeys.has(code)) return;
     this.heldKeys.add(code);
 
@@ -76,22 +85,25 @@ export class InputManager {
       if (this.canFireToggle('KeyM')) this.callbacks.onToggleMap?.();
     } else if (e.code === 'KeyE' || key === 'e') {
       if (this.canFireToggle('KeyE')) this.callbacks.onInteract?.();
-    } else if (e.code === 'KeyG' || key === 'g') {
-      if (this.canFireToggle('KeyG')) this.callbacks.onDebugSpawnEvent?.();
     } else if (e.code === 'KeyP' || key === 'p') {
       if (this.canFireToggle('KeyP')) this.callbacks.onToggleFps?.();
     } else if (e.code === 'KeyV' || key === 'v') {
       if (this.canFireToggle('KeyV')) this.callbacks.onToggleMute?.();
-    } else if (e.code === 'Digit1' || key === '1') {
-      this.callbacks.onSelectMood?.(1);
-    } else if (e.code === 'Digit2' || key === '2') {
-      this.callbacks.onSelectMood?.(2);
-    } else if (e.code === 'Digit3' || key === '3') {
-      this.callbacks.onSelectMood?.(3);
-    } else if (e.code === 'Digit4' || key === '4') {
-      this.callbacks.onSelectMood?.(4);
-    } else if (e.code === 'Digit5' || key === '5') {
-      this.callbacks.onSelectMood?.(5);
+    } else if (import.meta.env.DEV) {
+      // Dev-only debug hotkeys (stripped completely from production / Steam builds!)
+      if (e.code === 'KeyG' || key === 'g') {
+        if (this.canFireToggle('KeyG')) this.callbacks.onDebugSpawnEvent?.();
+      } else if (e.code === 'Digit1' || key === '1') {
+        this.callbacks.onSelectMood?.(1);
+      } else if (e.code === 'Digit2' || key === '2') {
+        this.callbacks.onSelectMood?.(2);
+      } else if (e.code === 'Digit3' || key === '3') {
+        this.callbacks.onSelectMood?.(3);
+      } else if (e.code === 'Digit4' || key === '4') {
+        this.callbacks.onSelectMood?.(4);
+      } else if (e.code === 'Digit5' || key === '5') {
+        this.callbacks.onSelectMood?.(5);
+      }
     }
   };
 

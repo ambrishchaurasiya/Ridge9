@@ -22,6 +22,7 @@ export function createGameOverlays(
   container: HTMLElement,
   callbacks: {
     onResume: () => void;
+    onOpenSettings: () => void;
     onRestart: () => void;
     onNextShift: () => void;
     onReturnMenu: () => void;
@@ -42,6 +43,7 @@ export function createGameOverlays(
       </div>
       <div class="status-btn-stack">
         <button type="button" class="entry-btn" id="pause-resume-btn">Resume Watch</button>
+        <button type="button" class="secondary-btn" id="pause-settings-btn">Settings</button>
         <button type="button" class="secondary-btn" id="pause-restart-btn">Restart Shift</button>
         <button type="button" class="secondary-btn" id="pause-menu-btn">Return to Menu</button>
       </div>
@@ -63,6 +65,10 @@ export function createGameOverlays(
   pauseWrap.querySelector('#pause-resume-btn')?.addEventListener('click', (e) => {
     e.stopPropagation();
     callbacks.onResume();
+  });
+  pauseWrap.querySelector('#pause-settings-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    callbacks.onOpenSettings();
   });
   pauseWrap.querySelector('#pause-restart-btn')?.addEventListener('click', (e) => {
     e.stopPropagation();

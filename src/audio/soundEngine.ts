@@ -1,17 +1,36 @@
 /**
- * Full procedural Web Audio API soundscape for Ridge 9 (zero external audio files).
- * Routed through a master DynamicsCompressorNode -> master GainNode so nothing clips.
+ * Full procedural Web Audio API soundscape + optional CC0 `.ogg` drop-in override loader.
  *
- * Includes:
- * - Dynamic gusting wind (muffled cozy low-pass indoors vs open crisp air on catwalk)
- * - Night forest bed (distant lake lapping + rhythmic crickets) that drops to DEAD SILENCE
- *   when stalking_figure draws close or 2+ anomalies are active
- * - Rain loop (crisp outdoor patter vs warm rain-on-tin-roof rumble indoors)
- * - Delayed rolling valley thunder after lightning flashes
- * - Eerie rising low drone when anomaly stack >= 2 & power surge electrical hum
- * - Tactile SFX: wooden footsteps (+ subtle creaks), binoculars click, searchlight clunk,
- *   thermal phosphor hum/beep, radio static + squelch, dispatch tone, breaker snap, dawn chord
+ * Audio routing:
+ *   Ambience loops/crickets/drone/menu_theme -> ambienceGain -> compressor -> masterGain -> destination
+ *   Tactile SFX/thunder/radio/breaker/dawn   -> sfxGain      -> compressor -> masterGain -> destination
+ *
+ * Optional real audio overrides:
+ *   Drop `.ogg` files into `public/audio/` and list them in `public/audio/manifest.json`:
+ *   {
+ *     "wind_loop": "wind_loop.ogg",
+ *     "rain_loop": "rain_loop.ogg",
+ *     "crickets_loop": "crickets_loop.ogg",
+ *     "thunder": "thunder.ogg",
+ *     "footstep_wood": "footstep_wood.ogg",
+ *     "breaker_switch": "breaker_switch.ogg",
+ *     "radio_squelch": "radio_squelch.ogg",
+ *     "menu_theme": "menu_theme.ogg",
+ *     "dawn_theme": "dawn_theme.ogg"
+ *   }
+ *   Ships with `{}` so zero 404 console errors occur when files are absent.
  */
+export type OptionalAudioKey =
+  | 'wind_loop'
+  | 'rain_loop'
+  | 'crickets_loop'
+  | 'thunder'
+  | 'footstep_wood'
+  | 'breaker_switch'
+  | 'radio_squelch'
+  | 'menu_theme'
+  | 'dawn_theme';
+
 export interface AmbienceState {
   insideCabin: boolean;
   windStrength: number; // 0.2..1.8
@@ -22,15 +41,19 @@ export interface AmbienceState {
   thermalOn: boolean;
   powerOnline: boolean;
   surgeActive: boolean;
+  menuActive?: boolean;
   elapsedTime: number;
 }
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
-  private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
+  private ambienceGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
 
   private masterVolume = 0.72;
+  private ambienceVolume = 0.85;
+  private sfxVolume = 0.9;
   private muted = false;
 
   // Continuous ambience nodes
@@ -46,6 +69,14 @@ export class SoundEngine {
   private surgeHumGain: GainNode | null = null;
   private thermalHumGain: GainNode | null = null;
 
+  // Optional .ogg sample buffers & active override loops
+  private manifestLoaded = false;
+  private customBuffers = new Map<OptionalAudioKey, AudioBuffer>();
+  private customWindGain: GainNode | null = null;
+  private customRainGain: GainNode | null = null;
+  private customCricketsGain: GainNode | null = null;
+  private customMenuGain: GainNode | null = null;
+
   private noiseBuffer: AudioBuffer | null = null;
   private brownBuffer: AudioBuffer | null = null;
   private cricketTimer = 0;
@@ -55,6 +86,13 @@ export class SoundEngine {
     return this.muted;
   }
 
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, this.ctx.currentTime, 0.05);
+    }
+  }
+
   public setMasterVolume(volume: number): void {
     this.masterVolume = Math.max(0, Math.min(1, volume));
     if (this.masterGain && this.ctx && !this.muted) {
@@ -62,11 +100,22 @@ export class SoundEngine {
     }
   }
 
-  public toggleMute(): boolean {
-    this.muted = !this.muted;
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, this.ctx.currentTime, 0.05);
+  public setAmbienceVolume(volume: number): void {
+    this.ambienceVolume = Math.max(0, Math.min(1, volume));
+    if (this.ambienceGain && this.ctx) {
+      this.ambienceGain.gain.setTargetAtTime(this.ambienceVolume, this.ctx.currentTime, 0.06);
     }
+  }
+
+  public setSfxVolume(volume: number): void {
+    this.sfxVolume = Math.max(0, Math.min(1, volume));
+    if (this.sfxGain && this.ctx) {
+      this.sfxGain.gain.setTargetAtTime(this.sfxVolume, this.ctx.currentTime, 0.06);
+    }
+  }
+
+  public toggleMute(): boolean {
+    this.setMuted(!this.muted);
     return this.muted;
   }
 
@@ -89,7 +138,6 @@ export class SoundEngine {
       return;
     }
 
-    // Master limiter / compressor + gain bus
     const comp = this.ctx.createDynamicsCompressor();
     comp.threshold.value = -16;
     comp.knee.value = 18;
@@ -100,13 +148,83 @@ export class SoundEngine {
     const master = this.ctx.createGain();
     master.gain.value = this.muted ? 0 : this.masterVolume;
 
+    const ambBus = this.ctx.createGain();
+    ambBus.gain.value = this.ambienceVolume;
+
+    const sfxBus = this.ctx.createGain();
+    sfxBus.gain.value = this.sfxVolume;
+
+    ambBus.connect(comp);
+    sfxBus.connect(comp);
     comp.connect(master);
     master.connect(this.ctx.destination);
-    this.compressor = comp;
+
     this.masterGain = master;
+    this.ambienceGain = ambBus;
+    this.sfxGain = sfxBus;
 
     this.createNoiseBuffers();
     this.startAmbienceLoops();
+    void this.loadOptionalAudioManifest();
+  }
+
+  private async loadOptionalAudioManifest(): Promise<void> {
+    if (this.manifestLoaded || !this.ctx) return;
+    this.manifestLoaded = true;
+    try {
+      const res = await fetch('./audio/manifest.json', { cache: 'no-cache' });
+      if (!res.ok) return;
+      const manifest = (await res.json()) as Partial<Record<OptionalAudioKey, string>>;
+      const entries = Object.entries(manifest) as Array<[OptionalAudioKey, string]>;
+      for (const [key, filename] of entries) {
+        if (!filename || typeof filename !== 'string' || !this.ctx) continue;
+        try {
+          const audioRes = await fetch(`./audio/${filename}`);
+          if (!audioRes.ok) continue;
+          const arr = await audioRes.arrayBuffer();
+          const decoded = await this.ctx.decodeAudioData(arr);
+          this.customBuffers.set(key, decoded);
+          this.activateOptionalLoop(key, decoded);
+        } catch {
+          // Silently fall back to procedural sound for this key
+        }
+      }
+    } catch {
+      // Missing manifest or offline — keep procedural soundscape cleanly
+    }
+  }
+
+  private activateOptionalLoop(key: OptionalAudioKey, buffer: AudioBuffer): void {
+    if (!this.ctx || !this.ambienceGain) return;
+    if (key !== 'wind_loop' && key !== 'rain_loop' && key !== 'crickets_loop' && key !== 'menu_theme') {
+      return;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    const g = this.ctx.createGain();
+    g.gain.value = 0;
+    src.connect(g);
+    g.connect(this.ambienceGain);
+    src.start();
+
+    if (key === 'wind_loop') this.customWindGain = g;
+    else if (key === 'rain_loop') this.customRainGain = g;
+    else if (key === 'crickets_loop') this.customCricketsGain = g;
+    else if (key === 'menu_theme') this.customMenuGain = g;
+  }
+
+  private playCustomOneShot(key: OptionalAudioKey, volume = 0.8): boolean {
+    const buf = this.customBuffers.get(key);
+    if (!buf || !this.ctx || !this.sfxGain) return false;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const g = this.ctx.createGain();
+    g.gain.value = volume;
+    src.connect(g);
+    g.connect(this.sfxGain);
+    src.start();
+    return true;
   }
 
   private createNoiseBuffers(): void {
@@ -114,15 +232,11 @@ export class SoundEngine {
     const sr = this.ctx.sampleRate;
     const len = sr * 4;
 
-    // White noise buffer for rain patter, radio static & crisp hiss
     const white = this.ctx.createBuffer(1, len, sr);
     const wd = white.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      wd[i] = Math.random() * 2 - 1;
-    }
+    for (let i = 0; i < len; i++) wd[i] = Math.random() * 2 - 1;
     this.noiseBuffer = white;
 
-    // Smooth brown/pink noise buffer for mountain wind, thunder & tin-roof rain
     const brown = this.ctx.createBuffer(1, len, sr);
     const bd = brown.getChannelData(0);
     let last = 0;
@@ -135,9 +249,9 @@ export class SoundEngine {
   }
 
   private startAmbienceLoops(): void {
-    if (!this.ctx || !this.compressor || !this.noiseBuffer || !this.brownBuffer) return;
+    if (!this.ctx || !this.ambienceGain || !this.noiseBuffer || !this.brownBuffer) return;
 
-    // 1. Dynamic Wind Loop (low-pass muffled indoors vs open crisp outdoors)
+    // 1. Dynamic Wind
     const windSrc = this.ctx.createBufferSource();
     windSrc.buffer = this.brownBuffer;
     windSrc.loop = true;
@@ -149,7 +263,7 @@ export class SoundEngine {
     windGain.gain.value = 0.06;
     windSrc.connect(windFilter);
     windFilter.connect(windGain);
-    windGain.connect(this.compressor);
+    windGain.connect(this.ambienceGain);
     windSrc.start();
     this.windFilter = windFilter;
     this.windGain = windGain;
@@ -166,11 +280,11 @@ export class SoundEngine {
     rainOutGain.gain.value = 0;
     rainOutSrc.connect(rainOutFilt);
     rainOutFilt.connect(rainOutGain);
-    rainOutGain.connect(this.compressor);
+    rainOutGain.connect(this.ambienceGain);
     rainOutSrc.start();
     this.rainOutdoorGain = rainOutGain;
 
-    // 3. Rain Indoor Tin-Roof Muffled Rumble
+    // 3. Rain Indoor Tin-Roof Rumble
     const rainInSrc = this.ctx.createBufferSource();
     rainInSrc.buffer = this.brownBuffer;
     rainInSrc.loop = true;
@@ -181,11 +295,11 @@ export class SoundEngine {
     rainInGain.gain.value = 0;
     rainInSrc.connect(rainInFilt);
     rainInFilt.connect(rainInGain);
-    rainInGain.connect(this.compressor);
+    rainInGain.connect(this.ambienceGain);
     rainInSrc.start();
     this.rainIndoorGain = rainInGain;
 
-    // 4. Distant Lake Lapping Bed
+    // 4. Distant Lake Lapping
     const lakeSrc = this.ctx.createBufferSource();
     lakeSrc.buffer = this.brownBuffer;
     lakeSrc.loop = true;
@@ -197,23 +311,23 @@ export class SoundEngine {
     lakeGain.gain.value = 0.02;
     lakeSrc.connect(lakeFilt);
     lakeFilt.connect(lakeGain);
-    lakeGain.connect(this.compressor);
+    lakeGain.connect(this.ambienceGain);
     lakeSrc.start();
     this.lakeGain = lakeGain;
 
-    // 5. Night Crickets Master Gain (individual chirps scheduled smoothly)
+    // 5. Night Crickets Gain
     const cGain = this.ctx.createGain();
-    cGain.gain.value = 0.0;
-    cGain.connect(this.compressor);
+    cGain.gain.value = 0;
+    cGain.connect(this.ambienceGain);
     this.cricketGain = cGain;
 
-    // 6. Eerie Anomaly Tension Drone (fades in when 2+ anomalies or stalker active)
+    // 6. Eerie Anomaly Tension Drone
     const droneOscA = this.ctx.createOscillator();
     const droneOscB = this.ctx.createOscillator();
     droneOscA.type = 'sawtooth';
     droneOscB.type = 'triangle';
-    droneOscA.frequency.value = 51.9; // low G#
-    droneOscB.frequency.value = 55.0; // tense minor-second beat
+    droneOscA.frequency.value = 51.9;
+    droneOscB.frequency.value = 55.0;
     const droneFilt = this.ctx.createBiquadFilter();
     droneFilt.type = 'lowpass';
     droneFilt.frequency.value = 165;
@@ -222,14 +336,14 @@ export class SoundEngine {
     droneOscA.connect(droneFilt);
     droneOscB.connect(droneFilt);
     droneFilt.connect(droneGain);
-    droneGain.connect(this.compressor);
+    droneGain.connect(this.ambienceGain);
     droneOscA.start();
     droneOscB.start();
     this.droneOscA = droneOscA;
     this.droneOscB = droneOscB;
     this.droneGain = droneGain;
 
-    // 7. Power Surge Electrical Buzz
+    // 7. Power Surge Buzz
     const surgeOsc = this.ctx.createOscillator();
     surgeOsc.type = 'sawtooth';
     surgeOsc.frequency.value = 60;
@@ -241,18 +355,18 @@ export class SoundEngine {
     surgeGain.gain.value = 0;
     surgeOsc.connect(surgeFilt);
     surgeFilt.connect(surgeGain);
-    surgeGain.connect(this.compressor);
+    surgeGain.connect(this.ambienceGain);
     surgeOsc.start();
     this.surgeHumGain = surgeGain;
 
-    // 8. Thermal / Night-Vision Phosphor Hum
+    // 8. Thermal / Night-Vision Hum
     const thOsc = this.ctx.createOscillator();
     thOsc.type = 'sine';
     thOsc.frequency.value = 392;
     const thGain = this.ctx.createGain();
     thGain.gain.value = 0;
     thOsc.connect(thGain);
-    thGain.connect(this.compressor);
+    thGain.connect(this.ambienceGain);
     thOsc.start();
     this.thermalHumGain = thGain;
   }
@@ -261,23 +375,46 @@ export class SoundEngine {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
-    // Gusting wind swell modulated indoors vs outdoors
     const gust = 0.78 + 0.22 * Math.sin(state.elapsedTime * 0.42) + 0.14 * Math.sin(state.elapsedTime * 1.15);
     const windVol = (0.025 + state.windStrength * 0.068) * gust * (state.insideCabin ? 0.58 : 1.0);
     const windCutoff = state.insideCabin
       ? 240 + state.windStrength * 110
       : 520 + state.windStrength * 640;
 
-    this.windGain?.gain.setTargetAtTime(windVol, now, 0.22);
-    this.windFilter?.frequency.setTargetAtTime(windCutoff, now, 0.25);
+    if (this.customWindGain) {
+      this.customWindGain.gain.setTargetAtTime(Math.min(0.65, windVol * 2.8), now, 0.22);
+      this.windGain?.gain.setTargetAtTime(0, now, 0.2);
+    } else {
+      this.windGain?.gain.setTargetAtTime(windVol, now, 0.22);
+      this.windFilter?.frequency.setTargetAtTime(windCutoff, now, 0.25);
+    }
 
-    // Rain loop split between crisp outdoor patter & muffled tin-roof indoor rumble
-    const outVol = state.rainIntensity * (state.insideCabin ? 0.015 : 0.115);
-    const inVol = state.rainIntensity * (state.insideCabin ? 0.13 : 0.018);
-    this.rainOutdoorGain?.gain.setTargetAtTime(outVol, now, 0.25);
-    this.rainIndoorGain?.gain.setTargetAtTime(inVol, now, 0.25);
+    if (this.customRainGain) {
+      this.customRainGain.gain.setTargetAtTime(
+        state.rainIntensity * (state.insideCabin ? 0.34 : 0.62),
+        now,
+        0.25,
+      );
+      this.rainOutdoorGain?.gain.setTargetAtTime(0, now, 0.2);
+      this.rainIndoorGain?.gain.setTargetAtTime(0, now, 0.2);
+    } else {
+      this.rainOutdoorGain?.gain.setTargetAtTime(
+        state.rainIntensity * (state.insideCabin ? 0.015 : 0.115),
+        now,
+        0.25,
+      );
+      this.rainIndoorGain?.gain.setTargetAtTime(
+        state.rainIntensity * (state.insideCabin ? 0.13 : 0.018),
+        now,
+        0.25,
+      );
+    }
 
-    // Uncanny forest DEAD SILENCE when stalking_figure closes in or 2+ anomalies active!
+    // Optional menu theme loop
+    if (this.customMenuGain) {
+      this.customMenuGain.gain.setTargetAtTime(state.menuActive ? 0.35 : 0, now, 0.6);
+    }
+
     const eerieSilence = state.activeAnomalyCount >= 2 || state.stalkerStage >= 1;
     const lapTarget = eerieSilence
       ? 0.0
@@ -288,17 +425,21 @@ export class SoundEngine {
       state.isNight && !eerieSilence && state.rainIntensity < 0.25
         ? (state.insideCabin ? 0.014 : 0.036)
         : 0.0;
-    this.cricketGain?.gain.setTargetAtTime(cricketTarget, now, 0.4);
 
-    if (cricketTarget > 0.004) {
-      this.cricketTimer -= dt;
-      if (this.cricketTimer <= 0) {
-        this.cricketTimer = 0.65 + Math.random() * 0.55;
-        this.triggerCricketChirp();
+    if (this.customCricketsGain) {
+      this.customCricketsGain.gain.setTargetAtTime(cricketTarget * 5.0, now, 0.4);
+      this.cricketGain?.gain.setTargetAtTime(0, now, 0.2);
+    } else {
+      this.cricketGain?.gain.setTargetAtTime(cricketTarget, now, 0.4);
+      if (cricketTarget > 0.004) {
+        this.cricketTimer -= dt;
+        if (this.cricketTimer <= 0) {
+          this.cricketTimer = 0.65 + Math.random() * 0.55;
+          this.triggerCricketChirp();
+        }
       }
     }
 
-    // Eerie rising drone on anomaly stack >= 2 or active stalker
     const threatLevel = state.stalkerStage >= 1 ? 0.72 : state.activeAnomalyCount >= 2 ? 0.5 : 0;
     this.droneGain?.gain.setTargetAtTime(threatLevel * 0.10, now, 0.8);
     if (threatLevel > 0) {
@@ -306,7 +447,6 @@ export class SoundEngine {
       this.droneOscB?.frequency.setTargetAtTime(55.0 + threatLevel * 6.5, now, 1.0);
     }
 
-    // Power surge buzz & thermal hum
     this.surgeHumGain?.gain.setTargetAtTime(state.surgeActive || !state.powerOnline ? 0.022 : 0, now, 0.15);
     this.thermalHumGain?.gain.setTargetAtTime(state.thermalOn ? 0.007 : 0, now, 0.12);
   }
@@ -332,17 +472,19 @@ export class SoundEngine {
   }
 
   public scheduleThunder(delaySec: number, strength: number): void {
-    if (!this.ctx || !this.compressor || !this.brownBuffer) return;
+    if (!this.ctx || !this.sfxGain) return;
     const tId = window.setTimeout(() => {
       const idx = this.pendingThunders.indexOf(tId);
       if (idx >= 0) this.pendingThunders.splice(idx, 1);
-      this.playThunderRoll(strength);
+      if (!this.playCustomOneShot('thunder', 0.65 * strength)) {
+        this.playThunderRoll(strength);
+      }
     }, Math.max(0, delaySec * 1000));
     this.pendingThunders.push(tId);
   }
 
   private playThunderRoll(strength: number): void {
-    if (!this.ctx || !this.compressor || !this.brownBuffer) return;
+    if (!this.ctx || !this.sfxGain || !this.brownBuffer) return;
     const now = this.ctx.currentTime;
     const dur = 3.2 + strength * 2.2;
 
@@ -362,16 +504,17 @@ export class SoundEngine {
 
     src.connect(filt);
     filt.connect(g);
-    g.connect(this.compressor);
+    g.connect(this.sfxGain);
     src.start(now);
     src.stop(now + dur + 0.1);
   }
 
   public playFootstep(insideCabin: boolean): void {
-    if (!this.ctx || !this.compressor || !this.noiseBuffer) return;
+    if (!this.ctx || !this.sfxGain) return;
+    if (this.playCustomOneShot('footstep_wood', insideCabin ? 0.34 : 0.42)) return;
+    if (!this.noiseBuffer) return;
     const now = this.ctx.currentTime;
 
-    // Warm hollow wooden plank thud
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'triangle';
@@ -381,11 +524,10 @@ export class SoundEngine {
     g.gain.setValueAtTime(0.075, now);
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
     osc.connect(g);
-    g.connect(this.compressor);
+    g.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.08);
 
-    // Subtle scuff noise
     const nSrc = this.ctx.createBufferSource();
     nSrc.buffer = this.noiseBuffer;
     const nFilt = this.ctx.createBiquadFilter();
@@ -396,11 +538,10 @@ export class SoundEngine {
     nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
     nSrc.connect(nFilt);
     nFilt.connect(nGain);
-    nGain.connect(this.compressor);
+    nGain.connect(this.sfxGain);
     nSrc.start(now);
     nSrc.stop(now + 0.06);
 
-    // Occasional subtle wooden cabin floorboard creak
     if (insideCabin && Math.random() < 0.18) {
       const creak = this.ctx.createOscillator();
       const cg = this.ctx.createGain();
@@ -417,14 +558,14 @@ export class SoundEngine {
       cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
       creak.connect(cf);
       cf.connect(cg);
-      cg.connect(this.compressor);
+      cg.connect(this.sfxGain);
       creak.start(now + 0.03);
       creak.stop(now + 0.22);
     }
   }
 
   public playToggleClick(on: boolean): void {
-    if (!this.ctx || !this.compressor) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -434,13 +575,13 @@ export class SoundEngine {
     gain.gain.setValueAtTime(0.09, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
     osc.connect(gain);
-    gain.connect(this.compressor);
+    gain.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.06);
   }
 
   public playBinocularsClick(zoomingIn: boolean): void {
-    if (!this.ctx || !this.compressor) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -450,13 +591,13 @@ export class SoundEngine {
     gain.gain.setValueAtTime(0.035, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.03);
     osc.connect(gain);
-    gain.connect(this.compressor);
+    gain.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.035);
   }
 
   public playThermalToggle(on: boolean): void {
-    if (!this.ctx || !this.compressor) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -466,21 +607,25 @@ export class SoundEngine {
     gain.gain.setValueAtTime(0.065, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
     osc.connect(gain);
-    gain.connect(this.compressor);
+    gain.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.14);
   }
 
   public playRadioOpen(): void {
-    this.playRadioSquelch(0.08);
+    if (!this.playCustomOneShot('radio_squelch', 0.48)) {
+      this.playRadioSquelch(0.08);
+    }
   }
 
   public playRadioTransmit(): void {
-    this.playRadioSquelch(0.22);
+    if (!this.playCustomOneShot('radio_squelch', 0.65)) {
+      this.playRadioSquelch(0.22);
+    }
   }
 
   private playRadioSquelch(duration: number): void {
-    if (!this.ctx || !this.compressor || !this.noiseBuffer) return;
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -493,11 +638,10 @@ export class SoundEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
     src.connect(filt);
     filt.connect(g);
-    g.connect(this.compressor);
+    g.connect(this.sfxGain);
     src.start(now);
     src.stop(now + duration + 0.02);
 
-    // Crisp squelch chirp
     const beep = this.ctx.createOscillator();
     const bg = this.ctx.createGain();
     beep.type = 'sine';
@@ -505,17 +649,17 @@ export class SoundEngine {
     bg.gain.setValueAtTime(0.045, now);
     bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
     beep.connect(bg);
-    bg.connect(this.compressor);
+    bg.connect(this.sfxGain);
     beep.start(now);
     beep.stop(now + 0.05);
   }
 
   public playRadioReply(confirmed: boolean): void {
-    if (!this.ctx || !this.compressor) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const freqs = confirmed ? [660, 880] : [330, 247];
     freqs.forEach((f, idx) => {
-      if (!this.ctx || !this.compressor) return;
+      if (!this.ctx || !this.sfxGain) return;
       const t = now + idx * 0.095;
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
@@ -524,14 +668,16 @@ export class SoundEngine {
       g.gain.setValueAtTime(0.075, t);
       g.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
       osc.connect(g);
-      g.connect(this.compressor);
+      g.connect(this.sfxGain);
       osc.start(t);
       osc.stop(t + 0.16);
     });
   }
 
   public playBreakerSnap(online: boolean): void {
-    if (!this.ctx || !this.compressor || !this.noiseBuffer) return;
+    if (!this.ctx || !this.sfxGain) return;
+    if (this.playCustomOneShot('breaker_switch', 0.72)) return;
+    if (!this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -541,7 +687,7 @@ export class SoundEngine {
     g.gain.setValueAtTime(0.18, now);
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
     osc.connect(g);
-    g.connect(this.compressor);
+    g.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.12);
 
@@ -555,18 +701,18 @@ export class SoundEngine {
     cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
     clunk.connect(cf);
     cf.connect(cg);
-    cg.connect(this.compressor);
+    cg.connect(this.sfxGain);
     clunk.start(now);
     clunk.stop(now + 0.05);
   }
 
   public playDawnChord(): void {
-    if (!this.ctx || !this.compressor) return;
+    if (!this.ctx || !this.sfxGain) return;
+    if (this.playCustomOneShot('dawn_theme', 0.55)) return;
     const now = this.ctx.currentTime;
-    // Warm peaceful major-9th sunrise chord (F - A - C - E - G)
     const notes = [174.61, 220.0, 261.63, 329.63, 392.0];
     notes.forEach((f, i) => {
-      if (!this.ctx || !this.compressor) return;
+      if (!this.ctx || !this.sfxGain) return;
       const t = now + i * 0.12;
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
@@ -576,7 +722,7 @@ export class SoundEngine {
       g.gain.linearRampToValueAtTime(0.055, t + 0.35);
       g.gain.exponentialRampToValueAtTime(0.0001, t + 3.4);
       osc.connect(g);
-      g.connect(this.compressor);
+      g.connect(this.sfxGain);
       osc.start(t);
       osc.stop(t + 3.5);
     });
@@ -587,11 +733,13 @@ export class SoundEngine {
       window.clearTimeout(id);
     }
     this.pendingThunders = [];
+    this.customBuffers.clear();
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
     }
-    this.compressor = null;
     this.masterGain = null;
+    this.ambienceGain = null;
+    this.sfxGain = null;
   }
 }

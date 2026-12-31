@@ -948,7 +948,8 @@ body {
   }
   .radio-card,
   .map-card,
-  .status-card {
+  .status-card,
+  .settings-card {
     padding: 11px 14px;
   }
   .modal-header {
@@ -963,5 +964,232 @@ body {
   }
   .map-svg {
     max-width: 220px;
+  }
+  .settings-grid {
+    gap: 12px;
+  }
+  .settings-card {
+    padding: 10px 14px;
+  }
+  .settings-col {
+    gap: 4px;
+  }
+  .settings-section-label {
+    margin-top: 4px !important;
+  }
+  .quality-chip,
+  .toggle-chip {
+    padding: 4px 5px;
+    font-size: 9px;
+  }
+  .controls-ref-grid {
+    padding: 5px 7px;
+    gap: 2px 8px;
+    font-size: 8.5px;
+  }
+  .settings-footer {
+    margin-top: 8px;
+  }
+  .settings-foot-btn {
+    padding: 6px 14px;
+    font-size: 10px;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Milestone 6: Steam-Ready Settings, Utility Buttons & Context Lost Recovery */
+/* -------------------------------------------------------------------------- */
+body.pointer-locked,
+body.pointer-locked #game-canvas {
+  cursor: none !important;
+}
+
+.modal-overlay {
+  transition: opacity 0.22s ease;
+}
+
+.menu-utility-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.menu-util-btn {
+  appearance: none;
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: rgba(18, 15, 13, 0.72);
+  border: 1px solid rgba(250, 241, 224, 0.24);
+  color: var(--ivory-soft);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.menu-util-btn:hover {
+  border-color: var(--amber);
+  color: var(--ivory);
+  background: rgba(44, 32, 22, 0.86);
+}
+
+.menu-quit-btn:hover {
+  border-color: var(--crimson);
+  color: #ffc5be;
+}
+
+.settings-card {
+  background: rgba(20, 17, 14, 0.96);
+  border: 1px solid rgba(250, 241, 224, 0.24);
+  border-radius: 14px;
+  padding: 16px 20px;
+  box-shadow: 0 18px 52px rgba(0, 0, 0, 0.62);
+  width: min(690px, 95vw);
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+
+.settings-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.settings-section-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.2em;
+  color: var(--amber);
+  margin-bottom: 2px;
+}
+
+.quality-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.quality-chip,
+.toggle-chip {
+  appearance: none;
+  padding: 6px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(250, 241, 224, 0.18);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ivory-soft);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.quality-chip.active,
+.toggle-chip.active {
+  background: rgba(242, 180, 109, 0.26);
+  border-color: var(--amber);
+  color: #ffe9ca;
+}
+
+.settings-slider-row,
+.settings-toggle-row {
+  display: grid;
+  grid-template-columns: 78px 1fr 44px;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-toggle-row {
+  grid-template-columns: 1fr auto;
+}
+
+.settings-lbl {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ivory-soft);
+}
+
+.settings-val {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ivory);
+  text-align: right;
+}
+
+.settings-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(250, 241, 224, 0.18);
+  outline: none;
+  cursor: pointer;
+}
+
+.settings-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--amber);
+  border: 1px solid #1a1510;
+}
+
+.controls-ref-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(250, 241, 224, 0.12);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--ivory-soft);
+}
+
+.controls-ref-grid span {
+  color: var(--amber);
+  margin-right: 4px;
+}
+
+.settings-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.settings-foot-btn {
+  width: auto;
+  padding: 8px 20px;
+  font-size: 11px;
+}
+
+.context-lost-banner {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 11, 14, 0.94);
+  pointer-events: auto;
+}
+
+@media (max-width: 560px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
   }
 }

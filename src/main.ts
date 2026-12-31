@@ -11,6 +11,13 @@ import {
 import { createPostProcessing, type QualityTier } from './engine/postProcessing';
 import { createRenderer } from './engine/renderer';
 import { attachResizeHandler } from './engine/resize';
+import {
+  QUALITY_PRESET_SPECS,
+  loadSettings,
+  resetSettings,
+  saveSettings,
+  type Ridge9Settings,
+} from './engine/settings';
 import { AnomalyManager } from './gameplay/anomalyManager';
 import { PlayerController } from './gameplay/playerController';
 import {
@@ -26,6 +33,7 @@ import { createHud } from './ui/hud';
 import { createMainMenu } from './ui/mainMenu';
 import { createRadioOverlay } from './ui/radioOverlay';
 import { createSectorMap } from './ui/sectorMap';
+import { createSettingsOverlay } from './ui/settingsOverlay';
 import { TOWER_DECK_Y, TOWER_POS } from './world/constants';
 import { createLake } from './world/lake';
 import { createLandmarks } from './world/landmarks';
@@ -80,8 +88,35 @@ function bootstrap(): void {
     throw new Error('Missing #game-canvas or #ui-root elements in index.html.');
   }
 
-  // 1. Engine & Linear HDR WebGL2 Renderer
-  const { renderer } = createRenderer(canvas);
+  // 1. Engine & Linear HDR WebGL2 Renderer with graceful Context Lost recovery
+  const contextLostBanner = document.createElement('div');
+  contextLostBanner.className = 'context-lost-banner hidden';
+  contextLostBanner.id = 'context-lost-banner';
+  contextLostBanner.innerHTML = `
+    <div class="status-card fail-card">
+      <div class="modal-kicker fail-kicker">DISPLAY INTERRUPTED</div>
+      <div class="modal-title fail-title">GRAPHICS CONTEXT LOST</div>
+      <p class="fail-reason">Your GPU driver reset or suspended WebGL2. Waiting to restore rendering automatically...</p>
+      <button type="button" class="entry-btn" id="context-reload-btn">Reload Game</button>
+    </div>
+  `;
+  uiRoot.appendChild(contextLostBanner);
+  contextLostBanner.querySelector('#context-reload-btn')?.addEventListener('click', () => {
+    window.location.reload();
+  });
+
+  let webglLost = false;
+  const rendererBundle = createRenderer(canvas, {
+    onContextLost: () => {
+      webglLost = true;
+      contextLostBanner.classList.remove('hidden');
+    },
+    onContextRestored: () => {
+      webglLost = false;
+      contextLostBanner.classList.add('hidden');
+    },
+  });
+  const { renderer } = rendererBundle;
   const postProcessing = createPostProcessing(renderer);
   const scene = new THREE.Scene();
 
@@ -354,8 +389,69 @@ function bootstrap(): void {
     menu.setVisible(true);
   };
 
+  let settings: Ridge9Settings = loadSettings();
+  let settingsReturnTo: 'menu' | 'pause' = 'menu';
+
+  const toggleFullscreen = () => {
+    if (window.ridge9Desktop?.isElectron) {
+      void window.ridge9Desktop.toggleFullscreen();
+      return;
+    }
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else {
+      void document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+  };
+
+  let resizeRef: ReturnType<typeof attachResizeHandler> | null = null;
+  const applySettings = (next: Ridge9Settings, persist = true) => {
+    settings = { ...next };
+    if (persist) saveSettings(settings);
+
+    const spec = QUALITY_PRESET_SPECS[settings.qualityTier];
+    postProcessing.setQualityTier(settings.qualityTier);
+    postProcessing.setBrightness(settings.brightness);
+    lake.setReflectionsEnabled(spec.reflectionsEnabled);
+    lake.setReflectionScale(spec.reflectionScale);
+    lighting.setShadowQuality(spec.shadowMapSize);
+    weather.setQualityEnabled(spec.weatherEffectsEnabled);
+    weather.setRainDrawCount(spec.rainDropCount);
+    resizeRef?.setPixelRatioCap(spec.pixelRatioCap);
+
+    sound.setMasterVolume(settings.masterVolume);
+    sound.setAmbienceVolume(settings.ambienceVolume);
+    sound.setSfxVolume(settings.sfxVolume);
+    sound.setMuted(settings.muted);
+
+    player.sensitivityScale = settings.mouseSensitivity;
+    player.invertY = settings.invertY;
+  };
+
+  const settingsOverlay = createSettingsOverlay(uiRoot, settings, {
+    onChange: (next) => applySettings(next, true),
+    onReset: () => {
+      const fresh = resetSettings();
+      applySettings(fresh, false);
+      return fresh;
+    },
+    onToggleFullscreen: toggleFullscreen,
+    onClose: () => {
+      if (settingsReturnTo === 'pause' && gamePhase === 'paused') {
+        gameOverlays.showPause();
+      } else if (settingsReturnTo === 'menu' && gamePhase === 'menu') {
+        menu.setVisible(true);
+      }
+    },
+  });
+
   const gameOverlays = createGameOverlays(uiRoot, {
     onResume: () => closeActiveModalsAndLock(),
+    onOpenSettings: () => {
+      settingsReturnTo = 'pause';
+      gameOverlays.hidePause();
+      settingsOverlay.open(settings);
+    },
     onRestart: () => startShift(shiftClock.currentShift.id),
     onNextShift: () => {
       const idx = SHIFT_ORDER.indexOf(shiftClock.currentShift.id);
@@ -365,15 +461,21 @@ function bootstrap(): void {
     onReturnMenu: () => returnToMenu(),
   });
 
-  const menu = createMainMenu(uiRoot, (shiftId) => {
-    startShift(shiftId);
+  const menu = createMainMenu(uiRoot, {
+    onStartShift: (shiftId) => startShift(shiftId),
+    onOpenSettings: () => {
+      settingsReturnTo = 'menu';
+      menu.setVisible(false);
+      settingsOverlay.open(settings);
+    },
+    onQuitDesktop: () => window.ridge9Desktop?.quit(),
   });
 
   // 7. Input Handling
   let currentFovScale = 1.0;
 
   const openRadio = () => {
-    if (gamePhase !== 'playing') return;
+    if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
     if (radioOverlay.isOpen()) {
       radioOverlay.close();
       input.requestPointerLock();
@@ -388,7 +490,7 @@ function bootstrap(): void {
   };
 
   const openMap = () => {
-    if (gamePhase !== 'playing') return;
+    if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
     if (sectorMap.isOpen()) {
       sectorMap.close();
       input.requestPointerLock();
@@ -403,12 +505,12 @@ function bootstrap(): void {
 
   const input = new InputManager(canvas, {
     onToggleSearchlight: () => {
-      if (gamePhase !== 'playing') return;
+      if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
       const on = tools.toggleSearchlight();
       sound.playToggleClick(on);
     },
     onToggleThermal: () => {
-      if (gamePhase !== 'playing') return;
+      if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
       const ok = tools.toggleThermal();
       sound.playThermalToggle(ok);
       if (!ok && tools.battery <= 4) {
@@ -418,7 +520,7 @@ function bootstrap(): void {
     onToggleRadio: openRadio,
     onToggleMap: openMap,
     onInteract: () => {
-      if (gamePhase !== 'playing') return;
+      if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
       const dir = new THREE.Vector3();
       camera.getWorldDirection(dir);
       const target = tower.getInteractableTarget(camera.position, dir);
@@ -446,6 +548,15 @@ function bootstrap(): void {
       }
     },
     onEscape: () => {
+      if (settingsOverlay.isOpen()) {
+        settingsOverlay.close();
+        if (settingsReturnTo === 'pause' && gamePhase === 'paused') {
+          gameOverlays.showPause();
+        } else if (settingsReturnTo === 'menu' && gamePhase === 'menu') {
+          menu.setVisible(true);
+        }
+        return;
+      }
       if (gamePhase === 'menu' || gamePhase === 'summary' || gamePhase === 'failed') return;
       if (radioOverlay.isOpen()) {
         radioOverlay.close();
@@ -466,7 +577,7 @@ function bootstrap(): void {
       }
     },
     onDebugSpawnEvent: () => {
-      if (gamePhase !== 'playing') return;
+      if (!import.meta.env.DEV || gamePhase !== 'playing') return;
       const name = anomalyManager.spawnRandomDebugEvent(makeCurrentCtx());
       if (name) hud.showDispatchSubtitle(`[DEV] Spawned: ${name}`, 2800);
     },
@@ -475,41 +586,49 @@ function bootstrap(): void {
     },
     onToggleMute: () => {
       const muted = sound.toggleMute();
+      settings = { ...settings, muted };
+      saveSettings(settings);
+      settingsOverlay.syncValues(settings);
       hud.showDispatchSubtitle(muted ? 'Audio muted [V]' : 'Audio unmuted [V]', 1600);
     },
+    onToggleFullscreen: toggleFullscreen,
     onSelectMood: (id) => {
+      if (!import.meta.env.DEV) return;
       selectMood(id, true);
     },
-    onPointerLockChange: () => {
-      // Esc is handled cleanly by onEscape when playing; avoid snapping back to menu
+    onPointerLockChange: (locked) => {
+      document.body.classList.toggle('pointer-locked', locked);
     },
     onMouseDelta: (dx, dy) => {
-      if (gamePhase !== 'playing' || radioOverlay.isOpen() || sectorMap.isOpen()) return;
+      if (gamePhase !== 'playing' || radioOverlay.isOpen() || sectorMap.isOpen() || settingsOverlay.isOpen()) return;
       player.applyLookDelta(dx, dy, currentFovScale);
     },
     onZoomChange: (zoomed) => {
       debugZoomOverride = null;
-      if (gamePhase === 'playing') {
+      if (gamePhase === 'playing' && !settingsOverlay.isOpen()) {
         sound.playBinocularsClick(zoomed);
       }
     },
   });
 
   canvas.addEventListener('click', () => {
-    if (gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen() && !input.state.pointerLocked) {
+    if (gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen() && !settingsOverlay.isOpen() && !input.state.pointerLocked) {
       sound.unlock();
       input.requestPointerLock();
     }
   });
 
-  // 8. Resize
+  // 8. Resize + Initial Persisted Settings Application
   const resize = attachResizeHandler(renderer, camera, (w, h) => {
     postProcessing.setSize(w, h);
     lake.setSize(w, h);
   });
+  resizeRef = resize;
+  applySettings(settings, false);
 
-  // 9. Dev Debug Bridge (hidden from UI hints)
-  window.__RIDGE9_DEBUG__ = {
+  // 9. Dev Debug Bridge (STRICTLY stripped from production / Steam builds!)
+  if (import.meta.env.DEV) {
+    window.__RIDGE9_DEBUG__ = {
     setPose(x, z, headingDeg, pitchDeg) {
       player.setPose(x, z, headingDeg, pitchDeg);
     },
@@ -591,9 +710,7 @@ function bootstrap(): void {
       };
     },
     setQualityTier(tier) {
-      postProcessing.setQualityTier(tier);
-      lake.setReflectionsEnabled(tier !== 'low');
-      weather.setQualityEnabled(tier !== 'low');
+      applySettings({ ...settings, qualityTier: tier }, false);
     },
     snapToolsNow() {
       const z = debugZoomOverride ?? input.state.zoomHeld;
@@ -602,6 +719,7 @@ function bootstrap(): void {
       }
     },
   };
+  }
 
   // Unlock Web Audio cleanly on first pointer/key gesture
   window.addEventListener('pointerdown', () => sound.unlock(), { once: true });
@@ -618,6 +736,7 @@ function bootstrap(): void {
 
   const tick = (now: number) => {
     rafId = requestAnimationFrame(tick);
+    if (webglLost) return;
     const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
     elapsedTime += dt;
@@ -637,7 +756,7 @@ function bootstrap(): void {
     tower.update(elapsedTime, weatherState.windStrength, weatherState.rainIntensity);
     landmarks.update(elapsedTime, activePreset.lights.beaconScale);
 
-    const activePlay = gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen();
+    const activePlay = gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen() && !settingsOverlay.isOpen();
     const zoomHeld = activePlay ? (debugZoomOverride ?? input.state.zoomHeld) : false;
     const toolsState = tools.update(
       dt,
@@ -730,6 +849,7 @@ function bootstrap(): void {
       thermalOn: toolsState.thermalActive,
       powerOnline,
       surgeActive: surgeGreen,
+      menuActive: gamePhase === 'menu',
       elapsedTime,
     });
 
@@ -818,6 +938,7 @@ function bootstrap(): void {
     resize.dispose();
     input.dispose();
     menu.dispose();
+    settingsOverlay.dispose();
     radioOverlay.dispose();
     sectorMap.dispose();
     gameOverlays.dispose();
@@ -834,6 +955,7 @@ function bootstrap(): void {
     lighting.dispose();
     postProcessing.dispose();
     sound.dispose();
+    rendererBundle.dispose();
     renderer.dispose();
   });
 }

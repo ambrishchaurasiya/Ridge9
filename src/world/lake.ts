@@ -10,6 +10,7 @@ export interface LakeBundle {
   setWeather: (rainIntensity: number, windStrength: number, lightningFlash: number) => void;
   setHeightFog: (colorHex: number, density: number, topY: number) => void;
   setReflectionsEnabled: (enabled: boolean) => void;
+  setReflectionScale: (scale: number) => void;
   setSize: (width: number, height: number) => void;
   renderReflection: (
     renderer: THREE.WebGLRenderer,
@@ -49,11 +50,13 @@ export function createLake(
   mesh.position.set(LAKE_CENTER.x, WATER_LEVEL, LAKE_CENTER.z);
   mesh.renderOrder = 2;
 
-  // Half-resolution (0.5x) planar reflection render target for crisp HDR reflections with low GPU cost
-  const reflScale = 0.5;
+  // Dynamic resolution planar reflection render target scaled by Graphics Quality tier
+  let reflScale = 0.5;
+  let lastW = window.innerWidth;
+  let lastH = Math.max(1, window.innerHeight);
   let reflRT = new THREE.WebGLRenderTarget(
-    Math.max(128, Math.floor(window.innerWidth * reflScale)),
-    Math.max(72, Math.floor(window.innerHeight * reflScale)),
+    Math.max(128, Math.floor(lastW * reflScale)),
+    Math.max(72, Math.floor(lastH * reflScale)),
     {
       type: THREE.HalfFloatType,
       format: THREE.RGBAFormat,
@@ -100,9 +103,17 @@ export function createLake(
       reflectionsEnabled = enabled;
       material.uniforms.uUsePlanarRefl.value = enabled ? 1.0 : 0.0;
     },
+    setReflectionScale(scale: number) {
+      reflScale = Math.max(0.2, Math.min(1.0, scale));
+      const rw = Math.max(128, Math.floor(lastW * reflScale));
+      const rh = Math.max(72, Math.floor(lastH * reflScale));
+      reflRT.setSize(rw, rh);
+    },
     setSize(w: number, h: number) {
-      const rw = Math.max(128, Math.floor(w * reflScale));
-      const rh = Math.max(72, Math.floor(h * reflScale));
+      lastW = Math.max(1, w);
+      lastH = Math.max(1, h);
+      const rw = Math.max(128, Math.floor(lastW * reflScale));
+      const rh = Math.max(72, Math.floor(lastH * reflScale));
       reflRT.setSize(rw, rh);
     },
     renderReflection(

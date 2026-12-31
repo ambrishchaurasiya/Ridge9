@@ -372,6 +372,7 @@ export interface LightingRig {
   rimLight: THREE.DirectionalLight;
   fog: THREE.FogExp2;
   getCurrentPreset: () => TimeOfDayPreset;
+  setShadowQuality: (mapSize: number) => void;
   applyPreset: (id: TimeOfDayId, skyMat: THREE.ShaderMaterial, iblScene: THREE.Scene) => TimeOfDayPreset;
   dispose: () => void;
 }
@@ -521,6 +522,16 @@ export function createLightingRig(
     rimLight,
     fog,
     getCurrentPreset: () => currentPreset,
+    setShadowQuality(mapSize: number) {
+      const clamped = Math.max(512, Math.min(2048, Math.round(mapSize)));
+      if (sunLight.shadow.mapSize.x === clamped && sunLight.shadow.mapSize.y === clamped) return;
+      sunLight.shadow.mapSize.set(clamped, clamped);
+      if (sunLight.shadow.map) {
+        sunLight.shadow.map.dispose();
+        sunLight.shadow.map = null;
+      }
+      sunLight.shadow.needsUpdate = true;
+    },
     applyPreset,
     dispose() {
       if (envRT) envRT.dispose();

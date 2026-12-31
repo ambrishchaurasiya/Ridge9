@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#091322"/>
+      <stop offset="68%" stop-color="#172c47"/>
+      <stop offset="100%" stop-color="#2c4157"/>
+    </linearGradient>
+    <radialGradient id="amberGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffd585" stop-opacity="0.95"/>
+      <stop offset="50%" stop-color="#f2a24a" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#f2a24a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="256" height="256" rx="48" fill="url(#sky)"/>
+  <!-- Moon -->
+  <circle cx="192" cy="58" r="18" fill="#dbe7f7" opacity="0.9"/>
+  <circle cx="199" cy="54" r="16" fill="#0d1c30"/>
+  <!-- Stars -->
+  <circle cx="56" cy="48" r="2.2" fill="#e6eef8" opacity="0.75"/>
+  <circle cx="94" cy="36" r="1.6" fill="#e6eef8" opacity="0.55"/>
+  <circle cx="152" cy="44" r="1.8" fill="#e6eef8" opacity="0.65"/>
+  <circle cx="212" cy="108" r="1.5" fill="#e6eef8" opacity="0.5"/>
+  <!-- Distant mountain ridges -->
+  <path d="M0 190 L52 146 L108 174 L164 132 L218 164 L256 144 L256 256 L0 256 Z" fill="#101c2b"/>
+  <!-- Pine silhouettes -->
+  <path d="M0 218 L24 182 L36 196 L52 168 L68 198 L82 186 L96 220 L166 220 L182 184 L198 198 L216 170 L236 198 L256 184 L256 256 L0 256 Z" fill="#070d14"/>
+  <!-- Warm amber window aura -->
+  <circle cx="128" cy="112" r="54" fill="url(#amberGlow)"/>
+  <!-- Lookout tower legs & cross bracing -->
+  <g stroke="#060b10" stroke-width="6" stroke-linecap="round">
+    <line x1="106" y1="138" x2="88" y2="232"/>
+    <line x1="150" y1="138" x2="168" y2="232"/>
+    <line x1="100" y1="170" x2="156" y2="170" stroke-width="4.5"/>
+    <line x1="94" y1="202" x2="162" y2="202" stroke-width="4.5"/>
+    <line x1="100" y1="170" x2="162" y2="202" stroke-width="3.5"/>
+    <line x1="156" y1="170" x2="94" y2="202" stroke-width="3.5"/>
+  </g>
+  <!-- Catwalk deck & railing -->
+  <rect x="82" y="132" width="92" height="9" rx="2" fill="#070c12"/>
+  <rect x="82" y="120" width="92" height="4" fill="#0d151f"/>
+  <!-- Cabin -->
+  <rect x="102" y="96" width="52" height="37" fill="#080e16"/>
+  <!-- Glowing amber watchtower windows -->
+  <rect x="108" y="102" width="17" height="16" rx="1.5" fill="#ffc96b"/>
+  <rect x="131" y="102" width="17" height="16" rx="1.5" fill="#ffb84d"/>
+  <!-- Roof overhang -->
+  <path d="M88 99 L128 74 L168 99 Z" fill="#05090f"/>
+  <!-- Top anemometer mast -->
+  <line x1="128" y1="60" x2="128" y2="76" stroke="#080e16" stroke-width="3.5"/>
+  <circle cx="128" cy="58" r="3" fill="#e84b3a"/>
+</svg>

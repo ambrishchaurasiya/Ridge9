@@ -17,6 +17,7 @@ export interface WeatherSystem {
   mistGroup: THREE.Group;
   setMoodAndShift: (moodId: TimeOfDayId, isStormShift: boolean) => void;
   setQualityEnabled: (enabled: boolean) => void;
+  setRainDrawCount: (count: number) => void;
   update: (
     dt: number,
     elapsedTime: number,
@@ -294,6 +295,10 @@ export function createWeatherSystem(): WeatherSystem {
         rainMesh.visible = false;
         mistGroup.visible = false;
       }
+    },
+    setRainDrawCount(count: number) {
+      const clamped = Math.max(0, Math.min(dropCount, Math.round(count)));
+      rainGeo.setDrawRange(0, clamped * 2);
     },
     update(dt, elapsedTime, cameraPos, onLightningStrike) {
       const clampedDt = Math.min(dt, 0.05);

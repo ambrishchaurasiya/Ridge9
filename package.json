@@ -1,14 +1,46 @@
 {
   "name": "ridge9",
   "private": true,
-  "version": "0.1.0",
-  "description": "Ridge 9 — Fire Lookout Night Anomaly Game (Milestone 1 Foundation)",
+  "version": "0.6.0",
+  "description": "Ridge 9 — Atmospheric Fire Lookout Night Anomaly Game",
+  "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "electron:dev": "NODE_ENV=development electron electron/main.cjs --dev",
+    "dist:dir": "npm run build && electron-builder --dir",
+    "dist:win": "npm run build && electron-builder --win nsis portable"
+  },
+  "build": {
+    "appId": "com.ridge9.lookout",
+    "productName": "Ridge 9",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.svg"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Ridge 9"
+    },
+    "portable": {
+      "artifactName": "Ridge9-${version}-Portable.exe"
+    }
   },
   "dependencies": {
     "three": "^0.172.0"
