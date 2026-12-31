@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+
+export type QualityTier = 'low' | 'medium' | 'high' | 'ultra';
 
 export interface ColorGradingParams {
   exposure: number;
@@ -11,19 +14,26 @@ export interface ColorGradingParams {
 }
 
 export interface PostProcessingPipeline {
-  render: (scene: THREE.Scene, camera: THREE.Camera) => void;
+  render: (scene: THREE.Scene, camera: THREE.PerspectiveCamera) => void;
   setSize: (width: number, height: number) => void;
   setGrading: (params: ColorGradingParams) => void;
   setThermal: (amount: number, time: number) => void;
+  setLightningExposure: (flash: number) => void;
+  setQualityTier: (tier: QualityTier) => void;
+  setQualityEffectsEnabled: (enabled: boolean) => void;
   dispose: () => void;
 }
 
 /**
- * Lightweight single-pass HDR post-processing pipeline:
- *   Scene (Linear HDR HalfFloat RT) -> ACES Filmic Tone Mapping (EXACTLY ONCE)
- *   -> Lift / Gamma / Gain + Saturation + Contrast
- *   -> Optional Phosphor-Green Thermal / Night-Vision Scope pass (T)
- *   -> Subtle Vignette -> sRGB
+ * Single-pass linear HDR post-processing pipeline:
+ *   1. Scene -> Linear HDR HalfFloat RenderTarget (+ DepthTexture for Contact AO)
+ *   2. Selective Half-Res UnrealBloomPass (HIGH threshold ~1.12, BEFORE tone mapping)
+ *   3. Composite Pass:
+ *      - Subtle noise-free depth-based contact AO (cabin desk, radio, corners)
+ *      - ACES Filmic Tone Mapping (applied EXACTLY ONCE)
+ *      - Lift / Gamma / Gain + Saturation + Contrast
+ *      - Optional Phosphor-Green Thermal / Night-Vision Scope (T)
+ *      - Subtle anti-banding Film Grain + Vignette -> sRGB
  */
 export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcessingPipeline {
   const size = new THREE.Vector2();
@@ -31,21 +41,46 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
   const w = Math.max(1, Math.floor(size.x));
   const h = Math.max(1, Math.floor(size.y));
 
+  const depthTexture = new THREE.DepthTexture(w, h);
+  depthTexture.type = THREE.UnsignedIntType;
+  depthTexture.minFilter = THREE.NearestFilter;
+  depthTexture.magFilter = THREE.NearestFilter;
+
   const rt = new THREE.WebGLRenderTarget(w, h, {
     type: THREE.HalfFloatType,
     format: THREE.RGBAFormat,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     depthBuffer: true,
+    depthTexture,
     stencilBuffer: false,
   });
+
+  // Selective HDR bloom at half-resolution (0.5x) for mid-range laptop speed
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
+    0.30, // gentle strength so only true emitters glow cleanly
+    0.42, // soft radius
+    1.12, // high threshold: beacons, flares, fires, red cabin window, headlights, boat lantern, lamp bulb
+  );
+  bloomPass.renderToScreen = false;
 
   const quadScene = new THREE.Scene();
   const quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
+  let bloomEnabled = true;
+  let aoEnabled = true;
+  let grainEnabled = true;
+  let currentLightning = 0;
+
   const uniforms = {
     tDiffuse: { value: rt.texture },
+    tDepth: { value: depthTexture },
+    uResolution: { value: new THREE.Vector2(w, h) },
+    uCameraNear: { value: 0.1 },
+    uCameraFar: { value: 2200.0 },
     uExposure: { value: 1.0 },
+    uLightning: { value: 0.0 },
     uLift: { value: new THREE.Vector3(0, 0, 0) },
     uGamma: { value: new THREE.Vector3(1, 1, 1) },
     uGain: { value: new THREE.Vector3(1, 1, 1) },
@@ -54,6 +89,8 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
     uVignette: { value: 0.18 },
     uThermal: { value: 0.0 },
     uTime: { value: 0.0 },
+    uAoStrength: { value: 0.30 },
+    uGrainStrength: { value: 0.022 },
   };
 
   const material = new THREE.ShaderMaterial({
@@ -70,7 +107,12 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
     `,
     fragmentShader: /* glsl */ `
       uniform sampler2D tDiffuse;
+      uniform sampler2D tDepth;
+      uniform vec2 uResolution;
+      uniform float uCameraNear;
+      uniform float uCameraFar;
       uniform float uExposure;
+      uniform float uLightning;
       uniform vec3 uLift;
       uniform vec3 uGamma;
       uniform vec3 uGain;
@@ -79,6 +121,8 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
       uniform float uVignette;
       uniform float uThermal;
       uniform float uTime;
+      uniform float uAoStrength;
+      uniform float uGrainStrength;
 
       varying vec2 vUv;
 
@@ -103,8 +147,48 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
         return fract(p.x * p.y);
       }
 
+      float readLinearDepth(vec2 uv) {
+        float z = texture2D(tDepth, uv).r;
+        float ndc = z * 2.0 - 1.0;
+        return (2.0 * uCameraNear * uCameraFar) / (uCameraFar + uCameraNear - ndc * (uCameraFar - uCameraNear));
+      }
+
+      // Noise-free lightweight near-field Contact AO (deepens cabin corners, desk & radio crevices)
+      float computeContactAO(vec2 uv) {
+        float dCenter = readLinearDepth(uv);
+        if (dCenter > 22.0) return 1.0;
+
+        vec2 texel = 1.0 / max(uResolution, vec2(1.0));
+        float rad = mix(4.5, 1.6, clamp(dCenter / 18.0, 0.0, 1.0));
+        float occ = 0.0;
+
+        vec2 offsets[8];
+        offsets[0] = vec2( 1.0,  0.0);
+        offsets[1] = vec2(-1.0,  0.0);
+        offsets[2] = vec2( 0.0,  1.0);
+        offsets[3] = vec2( 0.0, -1.0);
+        offsets[4] = vec2( 0.707,  0.707);
+        offsets[5] = vec2(-0.707,  0.707);
+        offsets[6] = vec2( 0.707, -0.707);
+        offsets[7] = vec2(-0.707, -0.707);
+
+        for (int i = 0; i < 8; i++) {
+          float dSample = readLinearDepth(uv + offsets[i] * texel * rad);
+          float diff = dCenter - dSample;
+          if (diff > 0.015 && diff < 1.35) {
+            occ += smoothstep(0.015, 0.22, diff) * (1.0 - smoothstep(0.55, 1.35, diff));
+          }
+        }
+        float distFade = 1.0 - smoothstep(6.0, 20.0, dCenter);
+        return 1.0 - clamp((occ / 8.0) * 1.45 * uAoStrength * distFade, 0.0, 0.42);
+      }
+
       void main() {
-        vec3 hdr = texture2D(tDiffuse, vUv).rgb * uExposure;
+        vec3 rawHdr = texture2D(tDiffuse, vUv).rgb;
+        float ao = uAoStrength > 0.005 ? computeContactAO(vUv) : 1.0;
+
+        float effExposure = uExposure * (1.0 + uLightning * 0.65);
+        vec3 hdr = rawHdr * ao * effExposure;
         vec3 mapped = acesFilm(max(hdr, vec3(0.0)));
 
         vec3 graded = clamp(mapped * uGain + uLift * (1.0 - mapped), 0.0, 1.0);
@@ -116,11 +200,9 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
 
         // Optional Thermal / Phosphor-Green Night-Vision Scope (T)
         if (uThermal > 0.01) {
-          // Boost dark visibility + highlight bright thermal hazards strongly
-          float rawLuma = dot(hdr, vec3(0.26, 0.62, 0.12));
+          float rawLuma = dot(rawHdr * effExposure, vec3(0.26, 0.62, 0.12));
           float nv = pow(clamp(rawLuma * 1.45, 0.0, 1.0), 0.68);
-          // Warm bright red/orange signatures pop bright white-amber inside phosphor view
-          float heatSignal = clamp(hdr.r * 1.35 - hdr.b * 0.75, 0.0, 1.0);
+          float heatSignal = clamp(rawHdr.r * effExposure * 1.35 - rawHdr.b * effExposure * 0.75, 0.0, 1.0);
           float hotBoost = smoothstep(0.45, 1.15, heatSignal);
 
           vec3 scopeDark = vec3(0.015, 0.055, 0.032);
@@ -129,10 +211,9 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
           vec3 thermalCol = mix(scopeDark, scopeMid, nv);
           thermalCol = mix(thermalCol, scopeHot, clamp(hotBoost * 0.92 + smoothstep(0.82, 1.0, nv) * 0.45, 0.0, 1.0));
 
-          // Subtle scanline + tiny sensor grain
           float scan = 0.94 + 0.06 * sin(vUv.y * 540.0 + uTime * 8.0);
-          float grain = (hash21(vUv * 420.0 + fract(uTime * 1.7)) - 0.5) * 0.045;
-          thermalCol = clamp(thermalCol * scan + grain, 0.0, 1.0);
+          float grainT = (hash21(vUv * 420.0 + fract(uTime * 1.7)) - 0.5) * 0.045;
+          thermalCol = clamp(thermalCol * scan + grainT, 0.0, 1.0);
 
           graded = mix(graded, thermalCol, uThermal);
         }
@@ -142,7 +223,15 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
         float vig = 1.0 - smoothstep(0.32, 0.86, length(centered * vec2(1.08, 1.0)));
         graded *= mix(1.0 - vigStrength, 1.0, vig);
 
-        gl_FragColor = vec4(linearToSrgb(graded), 1.0);
+        vec3 outColor = linearToSrgb(graded);
+
+        // Subtle perceptually uniform anti-banding film grain in sRGB space
+        if (uGrainStrength > 0.001 && uThermal < 0.5) {
+          float gNoise = hash21(vUv * uResolution * 0.75 + fract(uTime * 13.7)) - 0.5;
+          outColor = clamp(outColor + gNoise * uGrainStrength, 0.0, 1.0);
+        }
+
+        gl_FragColor = vec4(outColor, 1.0);
       }
     `,
   });
@@ -153,17 +242,29 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
   quadScene.add(quadMesh);
 
   return {
-    render(scene: THREE.Scene, camera: THREE.Camera) {
+    render(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+      uniforms.uCameraNear.value = camera.near;
+      uniforms.uCameraFar.value = camera.far;
+      uniforms.uLightning.value = currentLightning;
+
       renderer.setRenderTarget(rt);
       renderer.clear(true, true, false);
       renderer.render(scene, camera);
+
+      if (bloomEnabled) {
+        bloomPass.render(renderer, rt, rt, 0, false);
+      }
 
       renderer.setRenderTarget(null);
       renderer.render(quadScene, quadCamera);
     },
     setSize(_width: number, _height: number) {
       renderer.getDrawingBufferSize(size);
-      rt.setSize(Math.max(1, Math.floor(size.x)), Math.max(1, Math.floor(size.y)));
+      const nw = Math.max(1, Math.floor(size.x));
+      const nh = Math.max(1, Math.floor(size.y));
+      rt.setSize(nw, nh);
+      bloomPass.setSize(Math.max(1, Math.floor(nw * 0.5)), Math.max(1, Math.floor(nh * 0.5)));
+      uniforms.uResolution.value.set(nw, nh);
     },
     setGrading(params: ColorGradingParams) {
       uniforms.uExposure.value = params.exposure;
@@ -178,9 +279,45 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
       uniforms.uThermal.value = Math.max(0, Math.min(1, amount));
       uniforms.uTime.value = time;
     },
+    setLightningExposure(flash: number) {
+      currentLightning = Math.max(0, Math.min(1, flash));
+    },
+    setQualityTier(tier: QualityTier) {
+      if (tier === 'low') {
+        bloomEnabled = false;
+        aoEnabled = false;
+        grainEnabled = false;
+      } else if (tier === 'medium') {
+        bloomEnabled = true;
+        bloomPass.strength = 0.24;
+        aoEnabled = false;
+        grainEnabled = true;
+      } else if (tier === 'high') {
+        bloomEnabled = true;
+        bloomPass.strength = 0.30;
+        aoEnabled = true;
+        grainEnabled = true;
+      } else {
+        bloomEnabled = true;
+        bloomPass.strength = 0.36;
+        aoEnabled = true;
+        grainEnabled = true;
+      }
+      uniforms.uAoStrength.value = aoEnabled ? 0.30 : 0.0;
+      uniforms.uGrainStrength.value = grainEnabled ? 0.022 : 0.0;
+    },
+    setQualityEffectsEnabled(enabled: boolean) {
+      bloomEnabled = enabled;
+      aoEnabled = enabled;
+      grainEnabled = enabled;
+      uniforms.uAoStrength.value = enabled ? 0.30 : 0.0;
+      uniforms.uGrainStrength.value = enabled ? 0.022 : 0.0;
+    },
     dispose() {
       quadGeo.dispose();
       material.dispose();
+      bloomPass.dispose();
+      depthTexture.dispose();
       rt.dispose();
     },
   };

@@ -18,6 +18,8 @@ import type { PbrTextureSet } from '../world/proceduralTextures';
 export interface TerrainMaterialBundle {
   material: THREE.MeshStandardMaterial;
   setCloudShadows: (strength: number) => void;
+  setHeightFog: (colorHex: number, density: number, topY: number) => void;
+  setRainWetness: (rainIntensity: number) => void;
   updateTime: (elapsedTime: number) => void;
 }
 
@@ -34,6 +36,10 @@ export function createTerrainPbrMaterial(
 
   const uTime = { value: 0 };
   const uCloudShadowStrength = { value: 0.44 };
+  const uHeightFogColor = { value: new THREE.Color(0xe6a674) };
+  const uHeightFogDensity = { value: 0.0022 };
+  const uHeightFogTop = { value: 26.0 };
+  const uRainWetness = { value: 0.0 };
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSplatMap = { value: splatMap };
@@ -45,6 +51,10 @@ export function createTerrainPbrMaterial(
     shader.uniforms.uWaterLevel = { value: WATER_LEVEL };
     shader.uniforms.uTime = uTime;
     shader.uniforms.uCloudShadowStrength = uCloudShadowStrength;
+    shader.uniforms.uHeightFogColor = uHeightFogColor;
+    shader.uniforms.uHeightFogDensity = uHeightFogDensity;
+    shader.uniforms.uHeightFogTop = uHeightFogTop;
+    shader.uniforms.uRainWetness = uRainWetness;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -79,6 +89,10 @@ export function createTerrainPbrMaterial(
         uniform float uWaterLevel;
         uniform float uTime;
         uniform float uCloudShadowStrength;
+        uniform vec3 uHeightFogColor;
+        uniform float uHeightFogDensity;
+        uniform float uHeightFogTop;
+        uniform float uRainWetness;
 
         varying vec3 vTerrainWorldPos;
         varying vec3 vTerrainWorldNormal;
@@ -184,6 +198,9 @@ export function createTerrainPbrMaterial(
         float wetBand = clamp(wetMask, 0.0, 1.0);
         r9Alb = mix(r9Alb, wetSandCol, wetBand * 0.82);
 
+        // Storm rain darkens soil, gravel road, and exposed rock slightly
+        r9Alb *= mix(1.0, 0.78, uRainWetness * (0.45 + 0.55 * clamp(roadAmt + rockMask * 0.5, 0.0, 1.0)));
+
         // Gentle macro slope AO darkening in concavities/under cliffs
         r9Alb *= mix(1.0, 0.84, smoothstep(0.18, 0.65, r9Slope) * (1.0 - rockMask * 0.5));
 
@@ -206,6 +223,7 @@ export function createTerrainPbrMaterial(
         r9Rough = mix(r9Rough, max(0.84, r9RockRough), rockMask);
         r9Rough = mix(r9Rough, 0.74, ruts * 0.8);
         r9Rough = mix(r9Rough, 0.22, wetBand * 0.90); // Glossy wet shoreline catching sky/sun!
+        r9Rough = mix(r9Rough, 0.34, uRainWetness * (0.35 + roadAmt * 0.5 + rockMask * 0.35));
         roughnessFactor = clamp(r9Rough, 0.18, 0.98);
         `,
       )
@@ -223,14 +241,33 @@ export function createTerrainPbrMaterial(
         float nStrength = mix(0.06, 0.28, rockMask) * (1.0 - wetBand * 0.75) * r9DetailFade;
         normal = normalize(normal + mat3(viewMatrix) * (triRaw * nStrength));
         `,
+      )
+      .replace(
+        '#include <fog_fragment>',
+        /* glsl */ `
+        #include <fog_fragment>
+        // Height-based valley mist pooling softly in lake basin & pine hollows while keeping peaks crisp
+        float mistBand = clamp(1.0 - smoothstep(uWaterLevel + 1.0, uHeightFogTop, vTerrainWorldPos.y), 0.0, 1.0);
+        float mistDist = length(vTerrainWorldPos - cameraPosition);
+        float hMist = (1.0 - exp(-mistDist * uHeightFogDensity * mistBand)) * 0.56;
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uHeightFogColor, clamp(hMist, 0.0, 0.62));
+        `,
       );
   };
 
-  material.customProgramCacheKey = () => 'ridge9-terrain-pbr-triplanar-v2';
+  material.customProgramCacheKey = () => 'ridge9-terrain-pbr-triplanar-v3';
   return {
     material,
     setCloudShadows(strength: number) {
       uCloudShadowStrength.value = strength;
+    },
+    setHeightFog(colorHex: number, density: number, topY: number) {
+      uHeightFogColor.value.setHex(colorHex);
+      uHeightFogDensity.value = density;
+      uHeightFogTop.value = topY;
+    },
+    setRainWetness(rainIntensity: number) {
+      uRainWetness.value = Math.max(0, Math.min(1, rainIntensity));
     },
     updateTime(elapsedTime: number) {
       uTime.value = elapsedTime;

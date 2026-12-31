@@ -17,6 +17,7 @@ export interface ForestBundle {
   treeCount: number;
   clutterCount: number;
   applySss: (lightDir: THREE.Vector3, colorHex: number, strength: number) => void;
+  updateWind: (elapsedTime: number, windStrength: number) => void;
   dispose: () => void;
 }
 
@@ -316,20 +317,46 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
   const sssLightDir = { value: new THREE.Vector3(-0.9, 0.22, 0.28).normalize() };
   const sssColor = { value: new THREE.Color(0xffc268) };
   const sssStrength = { value: 0.48 };
+  const windTime = { value: 0 };
+  const windStrength = { value: 0.35 };
 
-  const attachFoliageSss = (mat: THREE.MeshStandardMaterial, cacheKey: string, factor: number) => {
+  const attachFoliageSss = (mat: THREE.MeshStandardMaterial, cacheKey: string, factor: number, swayAmp = 0.28) => {
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uSssLightDir = sssLightDir;
       shader.uniforms.uSssColor = sssColor;
       shader.uniforms.uSssStrength = sssStrength;
       shader.uniforms.uSssFactor = { value: factor };
+      shader.uniforms.uWindTime = windTime;
+      shader.uniforms.uWindStrength = windStrength;
+      shader.uniforms.uSwayAmp = { value: swayAmp };
 
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
           /* glsl */ `
           #include <common>
+          uniform float uWindTime;
+          uniform float uWindStrength;
+          uniform float uSwayAmp;
           varying vec3 vFolWorldPos;
+          `,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          /* glsl */ `
+          #include <begin_vertex>
+          // Lightweight GPU wind sway anchored at base, growing smoothly toward crown/blade tips
+          float r9Phase = 0.0;
+          #ifdef USE_INSTANCING
+            r9Phase = instanceMatrix[3].x * 0.13 + instanceMatrix[3].z * 0.17;
+          #endif
+          float r9H = max(0.0, transformed.y);
+          float r9Weight = smoothstep(0.0, uSwayAmp > 0.2 ? 12.0 : 0.9, r9H);
+          float r9Gust = sin(uWindTime * (1.25 + uWindStrength * 0.75) + r9Phase)
+                       + 0.45 * sin(uWindTime * 2.6 + r9Phase * 1.9);
+          float r9Disp = r9Gust * uSwayAmp * (0.3 + uWindStrength * 0.85) * r9Weight;
+          transformed.x += r9Disp;
+          transformed.z += r9Disp * 0.55;
           `,
         )
         .replace(
@@ -368,7 +395,7 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
           `,
         );
     };
-    mat.customProgramCacheKey = () => cacheKey;
+    mat.customProgramCacheKey = () => `${cacheKey}-wind-v2`;
   };
 
   const foliageMat = new THREE.MeshStandardMaterial({
@@ -379,7 +406,7 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     roughness: 0.84,
     metalness: 0.0,
   });
-  attachFoliageSss(foliageMat, 'ridge9-foliage-sss-v1', 1.0);
+  attachFoliageSss(foliageMat, 'ridge9-foliage-sss-v1', 1.0, 0.42);
 
   const dummy = new THREE.Object3D();
   const cDeep = new THREE.Color(0x526b48);
@@ -548,7 +575,7 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     roughness: 0.88,
     metalness: 0.0,
   });
-  attachFoliageSss(fernMat, 'ridge9-fern-sss-v1', 0.85);
+  attachFoliageSss(fernMat, 'ridge9-fern-sss-v1', 0.85, 0.11);
   const grassMat = new THREE.MeshStandardMaterial({
     map: textures.grassTuftMap,
     alphaTest: 0.42,
@@ -556,7 +583,7 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
     roughness: 0.9,
     metalness: 0.0,
   });
-  attachFoliageSss(grassMat, 'ridge9-grass-sss-v1', 0.9);
+  attachFoliageSss(grassMat, 'ridge9-grass-sss-v1', 0.9, 0.14);
 
   const fernList: Array<{ x: number; y: number; z: number; s: number; ry: number; shade: number }> = [];
   const grassList: Array<{ x: number; y: number; z: number; s: number; ry: number; shade: number }> = [];
@@ -650,6 +677,10 @@ export function createForestAndRocks(textures: ProceduralTextureLibrary): Forest
       sssLightDir.value.copy(lightDir).normalize();
       sssColor.value.setHex(colorHex);
       sssStrength.value = strength;
+    },
+    updateWind(elapsedTime: number, strength: number) {
+      windTime.value = elapsedTime;
+      windStrength.value = strength;
     },
     dispose() {
       spruce.trunkGeo.dispose();

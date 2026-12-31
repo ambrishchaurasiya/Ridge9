@@ -139,23 +139,35 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
       state.object.position.set(x, y, z);
 
       const embers = new THREE.Mesh(
-        new THREE.ConeGeometry(2.6, 3.6, 8),
-        new THREE.MeshBasicMaterial({ color: 0xff6e1c }),
+        new THREE.ConeGeometry(2.6, 3.8, 8),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.95, 0.18) }),
       );
       embers.position.y = 1.6;
       tagThermal(embers, 'hot', state, 2.2);
       state.object.add(embers);
 
-      const glow = new THREE.PointLight(0xff6b21, 18, 55, 1.4);
+      const glow = new THREE.PointLight(0xff6b21, 22, 60, 1.4);
       glow.position.y = 3.2;
       state.object.add(glow);
 
-      for (let i = 0; i < 8; i++) {
-        const puff = makeSmokePuff(2.8 + i * 0.75, 0.44 - i * 0.035, 0x8d9296);
-        puff.position.set((i % 2 - 0.5) * 2.2, 4 + i * 4.5, (i % 3 - 1) * 1.4);
+      for (let i = 0; i < 10; i++) {
+        const puff = makeSmokePuff(2.8 + i * 0.72, 0.46 - i * 0.032, 0x8f959c);
+        puff.position.set((i % 2 - 0.5) * 2.2, 4 + i * 4.1, (i % 3 - 1) * 1.4);
         puff.userData.puffIdx = i;
         state.object.add(puff);
       }
+
+      // Rising glowing campfire ember sparks
+      const sparkGeo = new THREE.SphereGeometry(0.28, 6, 6);
+      for (let i = 0; i < 10; i++) {
+        const spark = new THREE.Mesh(
+          sparkGeo.clone(),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.35, 0.35) }),
+        );
+        spark.userData.emberIdx = i;
+        state.object.add(spark);
+      }
+      sparkGeo.dispose();
     },
     update(dt, _ctx, state) {
       const scale = 1 + state.escalation * 1.25;
@@ -163,15 +175,21 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
         if (idx === 0 && child instanceof THREE.Mesh) {
           child.scale.set(scale, scale * (0.9 + Math.sin(state.age * 11.0) * 0.22), scale);
         } else if (child instanceof THREE.PointLight) {
-          child.intensity = (16 + Math.sin(state.age * 9.0) * 5) * scale;
+          child.intensity = (18 + Math.sin(state.age * 9.0) * 6) * scale;
         } else if (child instanceof THREE.Mesh && child.userData.puffIdx !== undefined) {
           const i = child.userData.puffIdx as number;
-          const rise = ((state.age * 5.2 + i * 5.0) % 38);
+          const rise = ((state.age * 5.2 + i * 4.2) % 42);
           child.position.y = 3.5 + rise;
-          child.position.x = Math.sin(rise * 0.14 + state.age) * (1.8 + rise * 0.06);
-          const s = (0.7 + rise * 0.045) * (0.85 + state.escalation * 0.45);
+          child.position.x = Math.sin(rise * 0.14 + state.age) * (1.8 + rise * 0.07);
+          const s = (0.72 + rise * 0.048) * (0.85 + state.escalation * 0.45);
           child.scale.setScalar(s);
-          (child.material as THREE.MeshBasicMaterial).opacity = Math.max(0.05, 0.42 * (1 - rise / 38));
+          (child.material as THREE.MeshBasicMaterial).opacity = Math.max(0.05, 0.44 * (1 - rise / 42));
+        } else if (child instanceof THREE.Mesh && child.userData.emberIdx !== undefined) {
+          const i = child.userData.emberIdx as number;
+          const rise = (state.age * 8.5 + i * 2.1) % 21;
+          const swirl = state.age * 2.4 + i * 1.7;
+          child.position.set(Math.sin(swirl) * (1.2 + rise * 0.16), 2.2 + rise, Math.cos(swirl * 0.9) * (1.2 + rise * 0.14));
+          child.scale.setScalar(Math.max(0.15, 1.0 - rise / 21));
         }
       });
       void dt;
@@ -194,19 +212,19 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
       state.object.position.set(x, y, z);
 
       const core = new THREE.Mesh(
-        new THREE.SphereGeometry(2.1, 14, 12),
-        new THREE.MeshBasicMaterial({ color: 0xff2f1a }),
+        new THREE.SphereGeometry(2.2, 14, 12),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 0.36, 0.16) }),
       );
       core.position.y = 38;
       tagThermal(core, 'hot', state, 3.0);
       state.object.add(core);
 
       const halo = new THREE.Mesh(
-        new THREE.SphereGeometry(6.8, 12, 10),
+        new THREE.SphereGeometry(7.2, 12, 10),
         new THREE.MeshBasicMaterial({
           color: 0xff3b22,
           transparent: true,
-          opacity: 0.42,
+          opacity: 0.45,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         }),
@@ -214,13 +232,13 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
       halo.position.y = 38;
       state.object.add(halo);
 
-      const light = new THREE.PointLight(0xff3018, 28, 90, 1.3);
+      const light = new THREE.PointLight(0xff3018, 32, 95, 1.3);
       light.position.y = 38;
       state.object.add(light);
 
-      for (let i = 0; i < 6; i++) {
-        const puff = makeSmokePuff(1.9 + i * 0.4, 0.34, 0xd4968c);
-        puff.position.set(0, 38 - i * 4.5, 0);
+      for (let i = 0; i < 8; i++) {
+        const puff = makeSmokePuff(1.9 + i * 0.48, 0.36, 0xd89288);
+        puff.position.set(0, 38 + i * 3.8, 0);
         puff.userData.puffIdx = i;
         state.object.add(puff);
       }
@@ -237,7 +255,7 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
           }
         } else if (child instanceof THREE.Mesh && child.userData.puffIdx !== undefined) {
           const i = child.userData.puffIdx as number;
-          child.position.set(swayX + Math.sin(state.age + i) * 1.4, hangY + i * 3.2, 0);
+          child.position.set(swayX + Math.sin(state.age * 1.2 + i) * (1.2 + i * 0.45), hangY + i * 3.6, 0);
         }
       });
     },
@@ -263,7 +281,9 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
         const r = i === 0 ? 0 : 4.5 + (i % 2) * 2.8;
         const flame = new THREE.Mesh(
           new THREE.ConeGeometry(3.4 + (i % 2) * 1.4, 9.5 + (i % 3) * 3.0, 7),
-          new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0xff6f1a : 0xffaa29 }),
+          new THREE.MeshBasicMaterial({
+            color: i % 2 === 0 ? new THREE.Color(2.6, 0.85, 0.14) : new THREE.Color(2.8, 1.55, 0.26),
+          }),
         );
         flame.position.set(Math.cos(ang) * r, 4.2, Math.sin(ang) * r);
         flame.userData.flameIdx = i;
@@ -271,16 +291,27 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
         state.object.add(flame);
       }
 
-      const fireLight = new THREE.PointLight(0xff6b1c, 36, 110, 1.3);
+      const fireLight = new THREE.PointLight(0xff6b1c, 42, 120, 1.3);
       fireLight.position.y = 8;
       state.object.add(fireLight);
 
-      for (let i = 0; i < 6; i++) {
-        const smoke = makeSmokePuff(5.5 + i * 1.2, 0.38, 0x5c5b5e);
+      for (let i = 0; i < 7; i++) {
+        const smoke = makeSmokePuff(5.5 + i * 1.25, 0.40, 0x5c5b5e);
         smoke.position.set((i - 2) * 2.0, 14 + i * 7, 0);
         smoke.userData.smokeIdx = i;
         state.object.add(smoke);
       }
+
+      const sparkGeo = new THREE.SphereGeometry(0.55, 6, 6);
+      for (let i = 0; i < 12; i++) {
+        const ember = new THREE.Mesh(
+          sparkGeo.clone(),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 1.35, 0.3) }),
+        );
+        ember.userData.brushEmberIdx = i;
+        state.object.add(ember);
+      }
+      sparkGeo.dispose();
     },
     update(_dt, _ctx, state) {
       const grow = 1.0 + state.escalation * 1.45;
@@ -289,12 +320,20 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
           const i = child.userData.flameIdx as number;
           child.scale.set(grow, grow * (0.85 + Math.sin(state.age * 10 + i * 1.7) * 0.3), grow);
         } else if (child instanceof THREE.PointLight) {
-          child.intensity = (32 + Math.sin(state.age * 8.5) * 12) * grow;
+          child.intensity = (36 + Math.sin(state.age * 8.5) * 12) * grow;
         } else if (child.userData.smokeIdx !== undefined) {
           const i = child.userData.smokeIdx as number;
-          const rise = (state.age * 6.5 + i * 8) % 52;
+          const rise = (state.age * 6.5 + i * 8) % 56;
           child.position.y = 11 + rise;
           child.position.x = Math.sin(state.age * 0.8 + i) * 6;
+        } else if (child.userData.brushEmberIdx !== undefined) {
+          const i = child.userData.brushEmberIdx as number;
+          const rise = (state.age * 12 + i * 4.5) % 44;
+          child.position.set(
+            Math.sin(state.age * 1.6 + i * 2.1) * (5 + rise * 0.25),
+            6 + rise,
+            Math.cos(state.age * 1.3 + i * 1.8) * (5 + rise * 0.22),
+          );
         }
       });
     },
@@ -326,7 +365,7 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
       for (const lx of [-1.05, 1.05]) {
         const bulb = new THREE.Mesh(
           new THREE.SphereGeometry(0.62, 10, 8),
-          new THREE.MeshBasicMaterial({ color: 0xfff0b8 }),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 2.5, 1.7) }),
         );
         bulb.position.set(lx, 1.4, -3.25);
         tagThermal(bulb, 'hot', state, 2.8);
@@ -398,7 +437,7 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
 
       const lantern = new THREE.Mesh(
         new THREE.SphereGeometry(0.95, 12, 10),
-        new THREE.MeshBasicMaterial({ color: 0xffc65a }),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.75, 0.52) }),
       );
       lantern.position.set(0, 2.2, -1.8);
       tagThermal(lantern, 'hot', state, 2.6);
@@ -504,7 +543,7 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
         const orb = new THREE.Mesh(
           new THREE.SphereGeometry(2.6, 14, 12),
           new THREE.MeshBasicMaterial({
-            color: 0x3ef0ff,
+            color: new THREE.Color(0.38, 2.15, 2.45),
             transparent: true,
             opacity: 0.88,
           }),
@@ -714,7 +753,7 @@ export const EVENT_REGISTRY: AnomalyEventDef[] = [
         const a = (i / orbCount) * Math.PI * 2;
         const orb = new THREE.Mesh(
           new THREE.SphereGeometry(2.1, 10, 8),
-          new THREE.MeshBasicMaterial({ color: 0x9ef0ff }),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(1.15, 2.25, 2.55) }),
         );
         orb.position.set(Math.cos(a) * 28, 0, Math.sin(a) * 28);
         tagThermal(orb, 'cold', state, 1.8);

@@ -7,6 +7,16 @@ import { getTerrainHeight } from './terrain';
 export interface LakeBundle {
   mesh: THREE.Mesh;
   update: (elapsedTime: number) => void;
+  setWeather: (rainIntensity: number, windStrength: number, lightningFlash: number) => void;
+  setHeightFog: (colorHex: number, density: number, topY: number) => void;
+  setReflectionsEnabled: (enabled: boolean) => void;
+  setSize: (width: number, height: number) => void;
+  renderReflection: (
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    hideDuringReflection?: THREE.Object3D[],
+  ) => void;
   applyMood: (preset: TimeOfDayPreset, keyDirection: THREE.Vector3) => void;
   dispose: () => void;
 }
@@ -39,10 +49,136 @@ export function createLake(
   mesh.position.set(LAKE_CENTER.x, WATER_LEVEL, LAKE_CENTER.z);
   mesh.renderOrder = 2;
 
+  // Half-resolution (0.5x) planar reflection render target for crisp HDR reflections with low GPU cost
+  const reflScale = 0.5;
+  let reflRT = new THREE.WebGLRenderTarget(
+    Math.max(128, Math.floor(window.innerWidth * reflScale)),
+    Math.max(72, Math.floor(window.innerHeight * reflScale)),
+    {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+    },
+  );
+  material.uniforms.uReflMap.value = reflRT.texture;
+  material.uniforms.uUsePlanarRefl.value = 1.0;
+
+  let reflectionsEnabled = true;
+  const reflCam = new THREE.PerspectiveCamera();
+  const biasMatrix = new THREE.Matrix4().set(
+    0.5, 0.0, 0.0, 0.5,
+    0.0, 0.5, 0.0, 0.5,
+    0.0, 0.0, 0.5, 0.5,
+    0.0, 0.0, 0.0, 1.0,
+  );
+  const reflMatrix = material.uniforms.uReflMatrix.value as THREE.Matrix4;
+  const tmpTarget = new THREE.Vector3();
+  const tmpDir = new THREE.Vector3();
+  const tmpUp = new THREE.Vector3();
+  const clipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -WATER_LEVEL + 0.12);
+  const prevClipPlanes: THREE.Plane[] = [];
+
   return {
     mesh,
     update(elapsedTime: number) {
       material.uniforms.uTime.value = elapsedTime;
+    },
+    setWeather(rainIntensity: number, windStrength: number, lightningFlash: number) {
+      material.uniforms.uRainIntensity.value = rainIntensity;
+      material.uniforms.uWindStrength.value = windStrength;
+      material.uniforms.uLightningFlash.value = lightningFlash;
+    },
+    setHeightFog(colorHex: number, density: number, topY: number) {
+      (material.uniforms.uHeightFogColor.value as THREE.Color).setHex(colorHex);
+      material.uniforms.uHeightFogDensity.value = density;
+      material.uniforms.uHeightFogTop.value = topY;
+    },
+    setReflectionsEnabled(enabled: boolean) {
+      reflectionsEnabled = enabled;
+      material.uniforms.uUsePlanarRefl.value = enabled ? 1.0 : 0.0;
+    },
+    setSize(w: number, h: number) {
+      const rw = Math.max(128, Math.floor(w * reflScale));
+      const rh = Math.max(72, Math.floor(h * reflScale));
+      reflRT.setSize(rw, rh);
+    },
+    renderReflection(
+      renderer: THREE.WebGLRenderer,
+      scene: THREE.Scene,
+      camera: THREE.PerspectiveCamera,
+      hideDuringReflection?: THREE.Object3D[],
+    ) {
+      if (!reflectionsEnabled) {
+        material.uniforms.uUsePlanarRefl.value = 0.0;
+        return;
+      }
+
+      // Skip reflection pass when camera is below water
+      if (camera.position.y <= WATER_LEVEL + 0.1) {
+        material.uniforms.uUsePlanarRefl.value = 0.0;
+        return;
+      }
+
+      // Build mirrored virtual camera across horizontal plane y = WATER_LEVEL
+      reflCam.fov = camera.fov;
+      reflCam.aspect = camera.aspect;
+      reflCam.near = camera.near;
+      reflCam.far = camera.far;
+      reflCam.updateProjectionMatrix();
+
+      camera.getWorldDirection(tmpDir);
+      tmpUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+
+      reflCam.position.set(
+        camera.position.x,
+        2 * WATER_LEVEL - camera.position.y,
+        camera.position.z,
+      );
+      tmpTarget.copy(camera.position).addScaledVector(tmpDir, 40.0);
+      tmpTarget.y = 2 * WATER_LEVEL - tmpTarget.y;
+      reflCam.up.set(tmpUp.x, -tmpUp.y, tmpUp.z).normalize();
+      reflCam.lookAt(tmpTarget);
+      reflCam.updateMatrixWorld();
+
+      reflMatrix.copy(biasMatrix);
+      reflMatrix.multiply(reflCam.projectionMatrix);
+      reflMatrix.multiply(reflCam.matrixWorldInverse);
+
+      const prevVis = mesh.visible;
+      mesh.visible = false;
+      const hiddenStates: boolean[] = [];
+      if (hideDuringReflection) {
+        for (const obj of hideDuringReflection) {
+          hiddenStates.push(obj.visible);
+          obj.visible = false;
+        }
+      }
+
+      const prevRT = renderer.getRenderTarget();
+      const prevShadowAuto = renderer.shadowMap.autoUpdate;
+      prevClipPlanes.length = 0;
+      for (const p of renderer.clippingPlanes) prevClipPlanes.push(p);
+
+      renderer.shadowMap.autoUpdate = false;
+      renderer.clippingPlanes = [clipPlane];
+      renderer.setRenderTarget(reflRT);
+      renderer.clear(true, true, false);
+      renderer.render(scene, reflCam);
+
+      renderer.setRenderTarget(prevRT);
+      renderer.clippingPlanes = prevClipPlanes.slice();
+      renderer.shadowMap.autoUpdate = prevShadowAuto;
+      mesh.visible = prevVis;
+      if (hideDuringReflection) {
+        for (let i = 0; i < hideDuringReflection.length; i++) {
+          hideDuringReflection[i].visible = hiddenStates[i];
+        }
+      }
+
+      material.uniforms.uUsePlanarRefl.value = 1.0;
     },
     applyMood(preset: TimeOfDayPreset, keyDirection: THREE.Vector3) {
       const u = material.uniforms;
@@ -57,6 +193,7 @@ export function createLake(
       u.uSpecStrength.value = preset.water.specStrength;
     },
     dispose() {
+      reflRT.dispose();
       geometry.dispose();
       material.dispose();
     },

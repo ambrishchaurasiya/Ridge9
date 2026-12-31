@@ -19,6 +19,8 @@ interface CabinResult {
   group: THREE.Group;
   structureGroup: THREE.Group;
   windowGlowMat: THREE.MeshStandardMaterial;
+  cabinHaloMat: THREE.MeshBasicMaterial;
+  haloTex: THREE.CanvasTexture;
 }
 
 function createNorthShoreCabin(textures: ProceduralTextureLibrary): CabinResult {
@@ -81,9 +83,37 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): CabinResult 
   const windowGlowMat = new THREE.MeshStandardMaterial({
     color: 0xffd185,
     emissive: 0xffa63d,
-    emissiveIntensity: 0.95,
+    emissiveIntensity: 1.32,
     roughness: 0.25,
   });
+
+  // Soft additive atmospheric window halo just outside the cabin porch (warms lake mist at night!)
+  const haloCanvas = document.createElement('canvas');
+  haloCanvas.width = 128;
+  haloCanvas.height = 64;
+  const hctx = haloCanvas.getContext('2d');
+  if (hctx) {
+    const g = hctx.createRadialGradient(64, 32, 4, 64, 32, 60);
+    g.addColorStop(0, 'rgba(255, 195, 115, 0.55)');
+    g.addColorStop(0.45, 'rgba(255, 155, 72, 0.22)');
+    g.addColorStop(1, 'rgba(255, 120, 40, 0.0)');
+    hctx.fillStyle = g;
+    hctx.fillRect(0, 0, 128, 64);
+  }
+  const haloTex = new THREE.CanvasTexture(haloCanvas);
+  haloTex.colorSpace = THREE.SRGBColorSpace;
+  const cabinHaloMat = new THREE.MeshBasicMaterial({
+    map: haloTex,
+    color: 0xffbc6e,
+    transparent: true,
+    opacity: 0.48,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const cabinWindowHalo = new THREE.Mesh(new THREE.PlaneGeometry(18.0, 9.5), cabinHaloMat);
+  cabinWindowHalo.position.set(0, 2.8, 6.2);
+  structureGroup.add(cabinWindowHalo);
 
   // Ground-contact weathered stone foundation buried into shoreline pad (remains when cabin vanishes!)
   const foundation = new THREE.Mesh(new THREE.BoxGeometry(10.8, 2.2, 8.2), stoneMat);
@@ -236,7 +266,7 @@ function createNorthShoreCabin(textures: ProceduralTextureLibrary): CabinResult 
     cabin.add(piling);
   }
 
-  return { group: cabin, structureGroup, windowGlowMat };
+  return { group: cabin, structureGroup, windowGlowMat, cabinHaloMat, haloTex };
 }
 
 interface RadioTowerResult {
@@ -647,11 +677,15 @@ export function createLandmarks(textures: ProceduralTextureLibrary): LandmarksBu
       if (red) {
         cabin.windowGlowMat.color.setHex(0xff291c);
         cabin.windowGlowMat.emissive.setHex(0xe8100a);
-        cabin.windowGlowMat.emissiveIntensity = 1.9;
+        cabin.windowGlowMat.emissiveIntensity = 2.6;
+        cabin.cabinHaloMat.color.setHex(0xff2418);
+        cabin.cabinHaloMat.opacity = 0.72;
       } else {
         cabin.windowGlowMat.color.setHex(0xffd185);
         cabin.windowGlowMat.emissive.setHex(0xffa63d);
-        cabin.windowGlowMat.emissiveIntensity = 0.95;
+        cabin.windowGlowMat.emissiveIntensity = 1.32;
+        cabin.cabinHaloMat.color.setHex(0xffbc6e);
+        cabin.cabinHaloMat.opacity = 0.48;
       }
     },
     setBeaconMode(mode: BeaconMode) {
@@ -668,11 +702,11 @@ export function createLandmarks(textures: ProceduralTextureLibrary): LandmarksBu
             break;
           }
         }
-        pulse = on ? 1.15 : 0.03;
+        pulse = on ? 1.25 : 0.03;
       } else if (beaconMode === 'fault') {
         // Stuttering erratic orange-red beacon fault
         const stutter = Math.sin(elapsedTime * 23.0) * Math.sin(elapsedTime * 7.7);
-        pulse = stutter > -0.25 ? 1.25 : 0.05;
+        pulse = stutter > -0.25 ? 1.35 : 0.05;
       } else {
         const cycle = elapsedTime % 1.6;
         pulse =
@@ -683,27 +717,30 @@ export function createLandmarks(textures: ProceduralTextureLibrary): LandmarksBu
               : 0.08;
       }
 
-      const effectiveScale = beaconMode === 'normal' ? beaconScale : Math.max(1.4, beaconScale);
+      const effectiveScale = beaconMode === 'normal' ? beaconScale : Math.max(1.5, beaconScale);
       for (const mat of radio.beaconMats) {
+        // Drive beacon cleanly above HDR bloom threshold (~1.15) on active flashes!
+        const hdr = 1.0 + pulse * 1.65;
         mat.color.setRGB(
-          (0.32 + pulse * 0.68) * Math.max(1.0, effectiveScale * 0.85),
-          beaconMode === 'fault' ? 0.14 + pulse * 0.32 : 0.04 + pulse * 0.14,
-          0.03 + pulse * 0.09,
+          (0.32 + pulse * 0.68) * Math.max(1.0, effectiveScale * 0.85) * hdr,
+          beaconMode === 'fault' ? (0.14 + pulse * 0.32) * hdr : (0.04 + pulse * 0.14) * hdr,
+          (0.03 + pulse * 0.09) * hdr,
         );
       }
       for (const halo of radio.beaconHalos) {
         const hMat = halo.material as THREE.MeshBasicMaterial;
-        hMat.opacity = Math.min(0.95, (0.08 + pulse * 0.65) * effectiveScale);
-        const s = (0.8 + pulse * 0.72) * (0.9 + effectiveScale * 0.18);
+        hMat.opacity = Math.min(0.95, (0.08 + pulse * 0.68) * effectiveScale);
+        const s = (0.8 + pulse * 0.78) * (0.9 + effectiveScale * 0.18);
         halo.scale.setScalar(halo === radio.beaconHalos[0] ? s : s * 0.65);
       }
-      radio.beaconLight.intensity = (4 + pulse * 28) * effectiveScale;
+      radio.beaconLight.intensity = (4 + pulse * 30) * effectiveScale;
 
       if (cabinWindowRed) {
-        cabin.windowGlowMat.emissiveIntensity = 1.6 + Math.sin(elapsedTime * 2.4) * 0.35;
+        cabin.windowGlowMat.emissiveIntensity = 2.4 + Math.sin(elapsedTime * 2.4) * 0.45;
       }
     },
     dispose() {
+      cabin.haloTex.dispose();
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
           obj.geometry.dispose();

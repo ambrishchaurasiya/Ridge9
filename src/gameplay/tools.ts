@@ -100,7 +100,13 @@ export class LookoutTools {
     this.coneMesh.visible = false;
   }
 
-  public update(dt: number, elapsedTime: number, zoomHeld: boolean): ToolsUpdateResult {
+  public update(
+    dt: number,
+    elapsedTime: number,
+    zoomHeld: boolean,
+    rainIntensity = 0,
+    mistStrength = 0.35,
+  ): ToolsUpdateResult {
     const clampedDt = Math.min(dt, 0.05);
 
     // Thermal Scope battery drain while active
@@ -149,10 +155,12 @@ export class LookoutTools {
 
     this.spotLight.position.copy(this.tmpOrigin);
     this.spotTarget.position.copy(this.tmpOrigin).addScaledVector(this.tmpDir, 90);
-    this.spotLight.intensity = this.searchlightIntensity * 55;
+    this.spotLight.intensity = this.searchlightIntensity * (58 + rainIntensity * 14);
 
     this.coneMat.uniforms.uTime.value = elapsedTime;
     this.coneMat.uniforms.uIntensity.value = this.searchlightIntensity;
+    this.coneMat.uniforms.uRainIntensity.value = rainIntensity;
+    this.coneMat.uniforms.uMistStrength.value = mistStrength;
     this.coneMesh.visible = this.searchlightIntensity > 0.01;
     if (this.coneMesh.visible) {
       this.coneMesh.position.copy(this.tmpOrigin);

@@ -8,7 +8,7 @@ import {
   type TimeOfDayId,
   type TimeOfDayPreset,
 } from './engine/lighting';
-import { createPostProcessing } from './engine/postProcessing';
+import { createPostProcessing, type QualityTier } from './engine/postProcessing';
 import { createRenderer } from './engine/renderer';
 import { attachResizeHandler } from './engine/resize';
 import { AnomalyManager } from './gameplay/anomalyManager';
@@ -34,6 +34,7 @@ import { createSkyDome } from './world/sky';
 import { createTerrainMesh } from './world/terrain';
 import { createLookoutTower } from './world/tower';
 import { createForestAndRocks } from './world/trees';
+import { createWeatherSystem } from './world/weather';
 
 type GamePhase = 'menu' | 'playing' | 'paused' | 'summary' | 'failed';
 
@@ -62,6 +63,7 @@ export interface Ridge9DebugHandle {
     summary: ReturnType<AnomalyManager['getSummary']>;
   };
   getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number; mood: string };
+  setQualityTier: (tier: QualityTier) => void;
   snapToolsNow: () => void;
 }
 
@@ -119,6 +121,9 @@ function bootstrap(): void {
   const tower = createLookoutTower(textures);
   scene.add(tower.group);
 
+  const weather = createWeatherSystem();
+  scene.add(weather.group);
+
   // 5. Gameplay Systems
   const sound = new SoundEngine();
   const player = new PlayerController(camera);
@@ -131,6 +136,7 @@ function bootstrap(): void {
   let breakerTimer = 45;
   let radioTransmitTimer: number | null = null;
   let debugZoomOverride: boolean | null = null;
+  let breakerShake = 0;
   let activePreset: TimeOfDayPreset = lighting.applyPreset(1, sky.material, sky.iblScene);
 
   const setPowerState = (online: boolean, surge = false) => {
@@ -147,7 +153,8 @@ function bootstrap(): void {
     setBloodMoon: (a) => sky.setBloodMoon(a),
     tripBreaker: (green) => {
       setPowerState(false, green);
-      sound.playToggleClick(false);
+      breakerShake = 0.85;
+      sound.playBreakerSnap(false);
       hud.showDispatchSubtitle(
         'WARNING: Breaker tripped! Walk inside to the SW corner panel and press [E] to restore power.',
         5500,
@@ -162,6 +169,15 @@ function bootstrap(): void {
 
   // 6. UI Systems
   const hud = createHud(uiRoot);
+
+  const syncWeatherToMood = (id: TimeOfDayId) => {
+    const isStormShift = gamePhase !== 'menu' && shiftClock.currentShift.id === 'night3';
+    weather.setMoodAndShift(id, isStormShift);
+    const mistDensity = id === 4 ? 0.0042 : id === 5 || isStormShift ? 0.0036 : id === 3 ? 0.0028 : 0.0020;
+    const mistTop = id === 4 ? 32.0 : id === 5 ? 36.0 : 24.0;
+    terrain.setHeightFog(activePreset.fog.color, mistDensity, mistTop);
+    lake.setHeightFog(activePreset.fog.color, mistDensity * 1.15, mistTop);
+  };
 
   const selectMood = (id: TimeOfDayId, showToast = true) => {
     activePreset = lighting.applyPreset(id, sky.material, sky.iblScene);
@@ -178,6 +194,7 @@ function bootstrap(): void {
       activePreset.lights.cabinLampIntensity,
       0,
     );
+    syncWeatherToMood(id);
     if (showToast) {
       hud.showMoodToast(activePreset.label, id);
     }
@@ -215,7 +232,7 @@ function bootstrap(): void {
       if (!powerOnline || radioTransmitTimer !== null) return;
       const delaySec = anomalyManager.getRadioDelaySeconds();
       radioOverlay.setTransmitting(true, `Contacting Dispatch (${delaySec.toFixed(1)}s)...`);
-      sound.playToggleClick(true);
+      sound.playRadioTransmit();
 
       radioTransmitTimer = window.setTimeout(() => {
         radioTransmitTimer = null;
@@ -225,7 +242,7 @@ function bootstrap(): void {
         }
         radioOverlay.setTransmitting(false, result.message);
         hud.showDispatchSubtitle(result.message, 6000);
-        sound.playToggleClick(result.matched);
+        sound.playRadioReply(result.matched);
         if (result.matched) {
           radioOverlay.close();
           if (gamePhase === 'playing') input.requestPointerLock();
@@ -251,6 +268,7 @@ function bootstrap(): void {
     breakerTimer = 42 + Math.random() * 35;
 
     player.setPose(TOWER_POS.x, TOWER_POS.z + 0.35, 0, -4);
+    gamePhase = 'playing';
     selectMood(def.startMood, true);
 
     menu.setVisible(false);
@@ -258,7 +276,6 @@ function bootstrap(): void {
     sectorMap.close();
     gameOverlays.hidePause();
     gameOverlays.hideEndScreens();
-    gamePhase = 'playing';
 
     sound.unlock();
     input.requestPointerLock();
@@ -301,6 +318,7 @@ function bootstrap(): void {
     sectorMap.close();
     tools.setThermal(false);
     selectMood(4, false); // Fade gently to Misty Dawn relief!
+    sound.playDawnChord();
 
     const curIdx = SHIFT_ORDER.indexOf(shiftClock.currentShift.id);
     const hasNext = curIdx >= 0 && curIdx < SHIFT_ORDER.length - 1;
@@ -364,6 +382,7 @@ function bootstrap(): void {
     sectorMap.close();
     const tel = player.getTelemetry();
     input.exitPointerLock();
+    sound.playRadioOpen();
     radioOverlay.setPowerOnline(powerOnline);
     radioOverlay.open(tel.sector);
   };
@@ -391,7 +410,7 @@ function bootstrap(): void {
     onToggleThermal: () => {
       if (gamePhase !== 'playing') return;
       const ok = tools.toggleThermal();
-      sound.playToggleClick(ok);
+      sound.playThermalToggle(ok);
       if (!ok && tools.battery <= 4) {
         hud.showDispatchSubtitle('Thermal scope battery depleted — recharge at desk dock [E].', 3200);
       }
@@ -419,7 +438,7 @@ function bootstrap(): void {
         if (!powerOnline) {
           setPowerState(true, false);
           anomalyManager.clearEventById('power_surge', makeCurrentCtx());
-          sound.playToggleClick(true);
+          sound.playBreakerSnap(true);
           hud.showDispatchSubtitle('Breaker reset — cabin power & radio restored.', 3000);
         } else {
           hud.showDispatchSubtitle('Breaker panel is already online.', 2000);
@@ -454,6 +473,10 @@ function bootstrap(): void {
     onToggleFps: () => {
       hud.toggleFps();
     },
+    onToggleMute: () => {
+      const muted = sound.toggleMute();
+      hud.showDispatchSubtitle(muted ? 'Audio muted [V]' : 'Audio unmuted [V]', 1600);
+    },
     onSelectMood: (id) => {
       selectMood(id, true);
     },
@@ -464,8 +487,11 @@ function bootstrap(): void {
       if (gamePhase !== 'playing' || radioOverlay.isOpen() || sectorMap.isOpen()) return;
       player.applyLookDelta(dx, dy, currentFovScale);
     },
-    onZoomChange: () => {
+    onZoomChange: (zoomed) => {
       debugZoomOverride = null;
+      if (gamePhase === 'playing') {
+        sound.playBinocularsClick(zoomed);
+      }
     },
   });
 
@@ -479,6 +505,7 @@ function bootstrap(): void {
   // 8. Resize
   const resize = attachResizeHandler(renderer, camera, (w, h) => {
     postProcessing.setSize(w, h);
+    lake.setSize(w, h);
   });
 
   // 9. Dev Debug Bridge (hidden from UI hints)
@@ -563,6 +590,11 @@ function bootstrap(): void {
         mood: activePreset.label,
       };
     },
+    setQualityTier(tier) {
+      postProcessing.setQualityTier(tier);
+      lake.setReflectionsEnabled(tier !== 'low');
+      weather.setQualityEnabled(tier !== 'low');
+    },
     snapToolsNow() {
       const z = debugZoomOverride ?? input.state.zoomHeld;
       for (let i = 0; i < 40; i++) {
@@ -571,10 +603,17 @@ function bootstrap(): void {
     },
   };
 
+  // Unlock Web Audio cleanly on first pointer/key gesture
+  window.addEventListener('pointerdown', () => sound.unlock(), { once: true });
+  window.addEventListener('keydown', () => sound.unlock(), { once: true });
+
   // 10. Main Render Loop
   let rafId = 0;
   let lastTime = performance.now();
   let elapsedTime = 0;
+  let stepAccum = 0;
+  let prevPosX = camera.position.x;
+  let prevPosZ = camera.position.z;
   const tmpCamDir = new THREE.Vector3();
 
   const tick = (now: number) => {
@@ -583,19 +622,49 @@ function bootstrap(): void {
     lastTime = now;
     elapsedTime += dt;
 
+    // 1. Weather, Lightning Flashes & Wind Sway
+    const weatherState = weather.update(dt, elapsedTime, camera.position, (delaySec, strength) => {
+      sound.scheduleThunder(delaySec, strength);
+    });
+    breakerShake *= Math.exp(-6.5 * dt);
+
     sky.update(elapsedTime);
     terrain.update(elapsedTime);
+    terrain.setRainWetness(weatherState.rainIntensity);
     lake.update(elapsedTime);
-    tower.update(elapsedTime);
+    lake.setWeather(weatherState.rainIntensity, weatherState.windStrength, weatherState.lightningFlash);
+    forest.updateWind(elapsedTime, weatherState.windStrength);
+    tower.update(elapsedTime, weatherState.windStrength, weatherState.rainIntensity);
     landmarks.update(elapsedTime, activePreset.lights.beaconScale);
 
     const activePlay = gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen();
     const zoomHeld = activePlay ? (debugZoomOverride ?? input.state.zoomHeld) : false;
-    const toolsState = tools.update(dt, elapsedTime, zoomHeld);
+    const toolsState = tools.update(
+      dt,
+      elapsedTime,
+      zoomHeld,
+      weatherState.rainIntensity,
+      weatherState.mistStrength,
+    );
     currentFovScale = toolsState.fovScale;
 
     if (activePlay) {
       player.update(dt, input.state, toolsState.swayPitch, toolsState.swayYaw);
+    }
+
+    // Wooden plank footstep cadence tied to real horizontal movement
+    const movedDist = Math.hypot(camera.position.x - prevPosX, camera.position.z - prevPosZ);
+    prevPosX = camera.position.x;
+    prevPosZ = camera.position.z;
+    const insideCabin =
+      Math.abs(camera.position.x - TOWER_POS.x) < 2.42 &&
+      Math.abs(camera.position.z - TOWER_POS.z) < 2.42;
+    if (activePlay && movedDist > 0.001 && movedDist < 1.5) {
+      stepAccum += movedDist;
+      if (stepAccum >= 1.15) {
+        stepAccum -= 1.15;
+        sound.playFootstep(insideCabin);
+      }
     }
 
     camera.getWorldDirection(tmpCamDir);
@@ -616,6 +685,8 @@ function bootstrap(): void {
             breakerTimer = 55 + Math.random() * 55;
             if (Math.random() < shiftClock.currentShift.breakerTripChance) {
               setPowerState(false, false);
+              breakerShake = 0.72;
+              sound.playBreakerSnap(false);
               hud.showDispatchSubtitle(
                 'WARNING: Power surge tripped the breaker! Reset SW wall panel inside cabin [E].',
                 5500,
@@ -647,6 +718,21 @@ function bootstrap(): void {
       }
     }
 
+    // Dynamic ambient soundscape (indoor/outdoor wind & rain, silence-on-anomaly, drone)
+    const anomSummary = anomalyManager.getSummary();
+    sound.updateAmbience(dt, {
+      insideCabin,
+      windStrength: weatherState.windStrength,
+      rainIntensity: weatherState.rainIntensity,
+      isNight: activePreset.id === 2 || activePreset.id === 3,
+      activeAnomalyCount: anomSummary.activeAnomalyCount,
+      stalkerStage: anomSummary.stalkerStage,
+      thermalOn: toolsState.thermalActive,
+      powerOnline,
+      surgeActive: surgeGreen,
+      elapsedTime,
+    });
+
     // Cabin interior lighting reacts cleanly to breaker outage, green surge & Time-of-Day
     const flicker =
       surgeGreen
@@ -671,8 +757,18 @@ function bootstrap(): void {
       toolsState.zoomAmount,
     );
 
-    // Thermal Scope post-processing blend
+    // Subtle lightning flash lighting boost + thunder/breaker micro camera shake
+    lighting.hemiLight.intensity = activePreset.lights.hemiIntensity + weatherState.lightningFlash * 1.45;
+    postProcessing.setLightningExposure(weatherState.lightningFlash);
     postProcessing.setThermal(toolsState.thermalAmount, elapsedTime);
+
+    const shakeMag = Math.max(weatherState.shakeAmount * 0.09, breakerShake * 0.055);
+    const savedCamX = camera.position.x;
+    const savedCamY = camera.position.y;
+    if (shakeMag > 0.002) {
+      camera.position.x += Math.sin(elapsedTime * 57.0) * shakeMag;
+      camera.position.y += Math.cos(elapsedTime * 49.0) * shakeMag;
+    }
 
     const telemetry = player.getTelemetry();
     if (sectorMap.isOpen()) {
@@ -680,7 +776,16 @@ function bootstrap(): void {
     }
 
     const interactTarget = activePlay ? tower.getInteractableTarget(camera.position, tmpCamDir) : null;
+
+    // 2. Half-resolution planar reflection render pass (skip local rain streaks & mist for crispness)
+    lake.renderReflection(renderer, scene, camera, [weather.rainMesh, weather.mistGroup]);
+
+    // 3. Main Linear HDR pass -> Selective UnrealBloomPass -> Contact AO + ACES + Film Grain -> sRGB
     postProcessing.render(scene, camera);
+
+    // Restore camera after transient micro-shake so player position never drifts
+    camera.position.x = savedCamX;
+    camera.position.y = savedCamY;
 
     hud.update(
       telemetry,
@@ -718,6 +823,7 @@ function bootstrap(): void {
     gameOverlays.dispose();
     hud.dispose();
     tools.dispose();
+    weather.dispose();
     tower.dispose();
     landmarks.dispose();
     forest.dispose();

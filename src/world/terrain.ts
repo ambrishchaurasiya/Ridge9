@@ -282,6 +282,8 @@ export interface TerrainBundle {
   mesh: THREE.Mesh;
   update: (elapsedTime: number) => void;
   setCloudShadows: (strength: number) => void;
+  setHeightFog: (colorHex: number, density: number, topY: number) => void;
+  setRainWetness: (rainIntensity: number) => void;
   dispose: () => void;
 }
 
@@ -316,6 +318,12 @@ export function createTerrainMesh(textures: ProceduralTextureLibrary): TerrainBu
     },
     setCloudShadows(strength: number) {
       terrainMat.setCloudShadows(strength);
+    },
+    setHeightFog(colorHex: number, density: number, topY: number) {
+      terrainMat.setHeightFog(colorHex, density, topY);
+    },
+    setRainWetness(rainIntensity: number) {
+      terrainMat.setRainWetness(rainIntensity);
     },
     dispose() {
       splatMap.dispose();

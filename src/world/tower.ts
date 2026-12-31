@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createRainGlassMaterial } from '../shaders/rainGlassShader';
 import { TOWER_DECK_Y, TOWER_GROUND_Y, TOWER_HEIGHT, TOWER_POS } from './constants';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 import { getTerrainHeight } from './terrain';
@@ -32,7 +33,7 @@ export interface TowerBundle {
   group: THREE.Group;
   deckY: number;
   searchlightMountLocal: THREE.Vector3;
-  update: (elapsedTime: number) => void;
+  update: (elapsedTime: number, windStrength?: number, rainIntensity?: number) => void;
   applyMood: (windowWarmth: number, lampIntensity: number, zoomAmount: number) => void;
   setPowerState: (online: boolean, surgeGreen?: boolean) => void;
   getInteractableTarget: (worldPos: THREE.Vector3, worldDir: THREE.Vector3) => { id: CabinInteractableId; label: string } | null;
@@ -162,16 +163,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     roughness: 1.0,
     metalness: 0.06,
   });
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0xbcd4e8,
-    transparent: true,
-    opacity: 0.045,
-    roughness: 0.42,
-    metalness: 0.14,
-    envMapIntensity: 0.45,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
+  const glassMat = createRainGlassMaterial();
 
   const groundLocalY = -TOWER_HEIGHT;
 
@@ -601,19 +593,22 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   group.add(anemometer);
 
   const searchlightMountLocal = new THREE.Vector3(0, 2.74, 0);
-  const pendantRod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.36, 6), steelMat);
-  pendantRod.position.set(0, 2.66, -0.35);
-  group.add(pendantRod);
+  const pendantPivot = new THREE.Group();
+  pendantPivot.position.set(0, 2.84, -0.35);
+  const pendantRod = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.36, 6), steelMat);
+  pendantRod.position.set(0, -0.18, 0);
+  pendantPivot.add(pendantRod);
   const pendantShade = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.16, 12, 1, true), steelMat);
-  pendantShade.position.set(0, 2.48, -0.35);
-  group.add(pendantShade);
+  pendantShade.position.set(0, -0.36, 0);
+  pendantPivot.add(pendantShade);
   const pendantBulbMat = new THREE.MeshBasicMaterial({ color: 0xffe4ad });
   const pendantBulb = new THREE.Mesh(
     new THREE.SphereGeometry(0.06, 10, 8),
     pendantBulbMat,
   );
-  pendantBulb.position.set(0, 2.44, -0.35);
-  group.add(pendantBulb);
+  pendantBulb.position.set(0, -0.40, 0);
+  pendantPivot.add(pendantBulb);
+  group.add(pendantPivot);
 
   // ---------------------------------------------------------------------------
   // 5. Cozy Cabin Interior Props (Wood PBR desk, detailed VHF radio, crate)
@@ -936,23 +931,35 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
 
   void TOWER_GROUND_Y;
 
+  let lastRainIntensity = 0;
+
   return {
     group,
     deckY: TOWER_DECK_Y,
     searchlightMountLocal,
-    update(elapsedTime: number) {
-      anemometer.rotation.y = elapsedTime * 2.1;
+    update(elapsedTime: number, windStrength = 0.4, rainIntensity = 0) {
+      lastRainIntensity = rainIntensity;
+      anemometer.rotation.y += (0.02 + windStrength * 0.065);
+
+      // Subtle hanging cabin lamp cord sway during wind gusts / storms
+      const swayAmp = 0.015 + windStrength * 0.055;
+      pendantPivot.rotation.z = Math.sin(elapsedTime * 1.65) * swayAmp;
+      pendantPivot.rotation.x = Math.cos(elapsedTime * 1.25 + 0.8) * swayAmp * 0.65;
+
+      // Animated rain streaks on cabin glass panes
+      glassMat.uniforms.uTime.value = elapsedTime;
+
       if (!powerOnline) {
         const blink = Math.sin(elapsedTime * 5.0) * 0.5 + 0.5;
         breakerHaloMat.opacity = 0.25 + blink * 0.45;
-        breakerLedMat.color.setRGB(1.0, 0.1 + blink * 0.15, 0.08);
+        breakerLedMat.color.setRGB(1.8, 0.14 + blink * 0.15, 0.08);
       } else {
         breakerHaloMat.opacity = 0;
-        breakerLedMat.color.setHex(0x4ef080);
+        breakerLedMat.color.setRGB(0.35, 1.35, 0.55);
       }
       if (surgeActive) {
         const scr = Math.sin(elapsedTime * 31.0) > 0;
-        pendantBulbMat.color.setHex(scr ? 0x6dff8e : 0x1a3b22);
+        pendantBulbMat.color.setRGB(scr ? 0.55 : 0.08, scr ? 1.75 : 0.22, scr ? 0.82 : 0.12);
       }
     },
     setPowerState(online: boolean, surgeGreen = false) {
@@ -996,16 +1003,17 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     },
     applyMood(windowWarmth: number, lampIntensity: number, zoomAmount: number) {
       const binoClear = 1 - Math.min(1, zoomAmount * 1.15);
-      glassMat.opacity = (0.04 + windowWarmth * 0.032) * binoClear + 0.018 * (1 - binoClear);
-      glassMat.envMapIntensity = (0.35 + windowWarmth * 0.35) * binoClear;
-      glassMat.emissiveIntensity = 0.0;
+      glassMat.uniforms.uBaseOpacity.value = (0.04 + windowWarmth * 0.03) * binoClear + 0.012 * (1 - binoClear);
+      glassMat.uniforms.uWarmth.value = windowWarmth * binoClear;
+      // Clear rain beads cleanly while peering through binoculars!
+      glassMat.uniforms.uRainIntensity.value = lastRainIntensity * binoClear;
 
       if (!surgeActive) {
         const lit = powerOnline ? Math.min(1, lampIntensity / 8.0) : 0;
         pendantBulbMat.color.setRGB(
-          powerOnline ? 0.72 + lit * 0.85 : 0.24,
-          powerOnline ? 0.62 + lit * 0.58 : 0.22,
-          powerOnline ? 0.46 + lit * 0.22 : 0.20,
+          powerOnline ? 0.78 + lit * 1.05 : 0.24,
+          powerOnline ? 0.66 + lit * 0.78 : 0.22,
+          powerOnline ? 0.48 + lit * 0.34 : 0.20,
         );
       }
     },

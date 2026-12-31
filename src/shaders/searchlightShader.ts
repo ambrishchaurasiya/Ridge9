@@ -4,17 +4,22 @@ export interface SearchlightConeUniforms {
   [uniform: string]: THREE.IUniform<unknown>;
   uTime: THREE.IUniform<number>;
   uIntensity: THREE.IUniform<number>;
+  uRainIntensity: THREE.IUniform<number>;
+  uMistStrength: THREE.IUniform<number>;
   uColor: THREE.IUniform<THREE.Color>;
 }
 
 /**
- * Volumetric additive light cone shader for the lookout searchlight.
- * Geometry should be an open-ended cylinder tapered at origin (y=0) to wide end (y=1).
+ * Soft-edged volumetric additive light cone shader for the lookout searchlight.
+ * Features Fresnel edge softening, axial distance attenuation, and scrolling mist/rain motes
+ * drifting through the beam so it reads atmospherically across foggy/stormy nights.
  */
 export function createSearchlightConeMaterial(): THREE.ShaderMaterial {
   const uniforms: SearchlightConeUniforms = {
     uTime: { value: 0 },
     uIntensity: { value: 0 },
+    uRainIntensity: { value: 0 },
+    uMistStrength: { value: 0.35 },
     uColor: { value: new THREE.Color(0xfff1d2) },
   };
 
@@ -41,28 +46,55 @@ export function createSearchlightConeMaterial(): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform float uIntensity;
+      uniform float uRainIntensity;
+      uniform float uMistStrength;
       uniform vec3 uColor;
 
       varying vec2 vUv;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
 
+      float hash21(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 19.19);
+        return fract(p.x * p.y);
+      }
+
+      float noise2(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
       void main() {
         // vUv.y = 1.0 at lamp origin (narrow end), 0.0 at far end (wide end)
         float distNorm = 1.0 - vUv.y;
 
-        // Soft entry near bulb and long atmospheric fade outward
-        float entryFade = smoothstep(0.0, 0.06, distNorm);
-        float axialFade = pow(1.0 - distNorm, 1.75);
+        // Soft entry near bulb and smooth atmospheric falloff outward
+        float entryFade = smoothstep(0.0, 0.08, distNorm);
+        float axialFade = pow(1.0 - distNorm, 1.85);
 
-        // Edge Fresnel softening so the cone never reads like a hard mesh tube
-        float edge = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 1.65);
+        // Smooth squared Fresnel edge softening (eliminates hard cardboard cone edge!)
+        float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+        float edge = pow(ndotv, 2.35);
 
-        // Subtle atmospheric haze shimmer drifting through the beam
-        float shimmer = 0.88 + 0.12 * sin(vUv.y * 18.0 - uTime * 1.6 + vUv.x * 6.2831);
+        // Dual-layer scrolling volumetric mist wisps inside the shaft
+        float mist1 = noise2(vec2(vUv.x * 5.0 + uTime * 0.08, distNorm * 9.0 - uTime * 0.35));
+        float mist2 = noise2(vec2(vUv.x * 11.0 - uTime * 0.14, distNorm * 18.0 - uTime * 0.52));
+        float mistMod = mix(0.84, 1.18, mist1 * 0.62 + mist2 * 0.38);
 
-        float alpha = entryFade * axialFade * edge * shimmer * uIntensity * 0.52;
-        gl_FragColor = vec4(uColor, alpha);
+        // Subtle sparkling rain/dust motes catching the beam
+        float moteGrid = hash21(floor(vec2(vUv.x * 46.0 + uTime * 1.1, distNorm * 32.0 + uTime * (1.8 + uRainIntensity * 5.5))));
+        float motes = smoothstep(0.955 - uRainIntensity * 0.04, 0.995, moteGrid) * (0.25 + uRainIntensity * 0.75);
+
+        float scatterBoost = 0.78 + uMistStrength * 0.52 + uRainIntensity * 0.32;
+        float alpha = entryFade * axialFade * edge * (mistMod + motes * 0.65) * uIntensity * 0.38 * scatterBoost;
+        gl_FragColor = vec4(uColor * (1.0 + motes * 0.6), clamp(alpha, 0.0, 0.62));
       }
     `,
   });

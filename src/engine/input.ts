@@ -17,6 +17,7 @@ export interface InputCallbacks {
   onEscape?: () => void;
   onDebugSpawnEvent?: () => void;
   onToggleFps?: () => void;
+  onToggleMute?: () => void;
   onSelectMood?: (id: 1 | 2 | 3 | 4 | 5) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onMouseDelta?: (dx: number, dy: number) => void;
@@ -79,6 +80,8 @@ export class InputManager {
       if (this.canFireToggle('KeyG')) this.callbacks.onDebugSpawnEvent?.();
     } else if (e.code === 'KeyP' || key === 'p') {
       if (this.canFireToggle('KeyP')) this.callbacks.onToggleFps?.();
+    } else if (e.code === 'KeyV' || key === 'v') {
+      if (this.canFireToggle('KeyV')) this.callbacks.onToggleMute?.();
     } else if (e.code === 'Digit1' || key === '1') {
       this.callbacks.onSelectMood?.(1);
     } else if (e.code === 'Digit2' || key === '2') {
