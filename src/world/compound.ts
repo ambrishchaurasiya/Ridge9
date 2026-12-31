@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createProceduralFlameMaterial } from '../shaders/flameShader';
 import { attachWetWoodShader } from '../shaders/wetWoodShader';
 import { COMPOUND_LAYOUT, type ShelterBox, type SpatialColliderGrid } from './colliders';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
@@ -330,29 +331,45 @@ export function createGroundCompound(
     fireGroup.add(log);
   }
 
-  const flameMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.95, 0.22) });
-  const flameMesh = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.85, 7), flameMat);
-  flameMesh.position.y = 0.52;
-  fireGroup.add(flameMesh);
+  const campFlameMat = createProceduralFlameMaterial();
+  campFlameMat.uniforms.uIntensity.value = 0.92;
+  const campFlameGroup = new THREE.Group();
+  campFlameGroup.position.set(0, 0.24, 0);
+  const flamePlaneGeo = new THREE.PlaneGeometry(0.95, 1.15);
+  flamePlaneGeo.translate(0, 0.575, 0);
+  for (let fi = 0; fi < 3; fi++) {
+    const fp = new THREE.Mesh(flamePlaneGeo, campFlameMat);
+    fp.rotation.y = (fi / 3) * Math.PI;
+    campFlameGroup.add(fp);
+  }
+  // Smaller inner bright core flame
+  const innerFlamePlaneGeo = new THREE.PlaneGeometry(0.56, 0.72);
+  innerFlamePlaneGeo.translate(0, 0.36, 0);
+  for (let fi = 0; fi < 2; fi++) {
+    const fp = new THREE.Mesh(innerFlamePlaneGeo, campFlameMat);
+    fp.rotation.y = (fi / 2) * Math.PI + 0.4;
+    campFlameGroup.add(fp);
+  }
+  fireGroup.add(campFlameGroup);
 
-  const fireLight = new THREE.PointLight(0xff7b28, 12.0, 22, 1.75);
-  fireLight.position.y = 1.05;
+  const fireLight = new THREE.PointLight(0xff8432, 6.2, 16, 2.0);
+  fireLight.position.y = 0.98;
   fireGroup.add(fireLight);
 
   const fireSmoke: THREE.Mesh[] = [];
   for (let i = 0; i < 5; i++) {
     const puff = new THREE.Mesh(
       new THREE.IcosahedronGeometry(0.35 + i * 0.12, 1),
-      new THREE.MeshBasicMaterial({ color: 0x9aa0a6, transparent: true, opacity: 0.26, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0x9aa0a6, transparent: true, opacity: 0.24, depthWrite: false }),
     );
     puff.position.set(0, 1.1 + i * 0.7, 0);
     fireGroup.add(puff);
     fireSmoke.push(puff);
   }
 
-  // Rising drifting HDR orange campfire embers
-  const emberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.92, 0.22) });
-  const emberGeo = new THREE.OctahedronGeometry(0.042, 0);
+  // Rising drifting warm orange campfire embers (calibrated below harsh whiteout bloom)
+  const emberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.65, 0.62, 0.14) });
+  const emberGeo = new THREE.OctahedronGeometry(0.036, 0);
   const fireEmbers: THREE.Mesh[] = [];
   for (let i = 0; i < 16; i++) {
     const e = new THREE.Mesh(emberGeo, emberMat);
@@ -380,7 +397,7 @@ export function createGroundCompound(
   let fireLit = true;
   const setCampfireLit = (lit: boolean) => {
     fireLit = lit;
-    flameMesh.visible = lit;
+    campFlameGroup.visible = lit;
     fireLight.visible = lit;
     for (const p of fireSmoke) p.visible = lit;
     for (const e of fireEmbers) e.visible = lit;
@@ -580,9 +597,10 @@ export function createGroundCompound(
       genLight.intensity = isNight ? 2.6 + pulse * 0.5 : 0.6;
 
       if (fireLit) {
-        const flick = 0.88 + Math.sin(elapsedTime * 11.5) * 0.14 + Math.cos(elapsedTime * 17.3) * 0.08;
-        flameMesh.scale.set(0.92 + Math.sin(elapsedTime * 9.0) * 0.1, flick, 0.92 + Math.cos(elapsedTime * 8.0) * 0.1);
-        fireLight.intensity = (isNight ? 13.5 : 6.0) * flick;
+        const flick = 0.90 + Math.sin(elapsedTime * 11.5) * 0.08 + Math.cos(elapsedTime * 17.3) * 0.05;
+        campFlameMat.uniforms.uTime.value = elapsedTime;
+        campFlameMat.uniforms.uDraft.value = 0.25 + rainIntensity * 0.55;
+        fireLight.intensity = (isNight ? 6.8 : 3.2) * flick;
         fireSmoke.forEach((p, i) => {
           const rise = (elapsedTime * 1.1 + i * 0.75) % 3.8;
           p.position.y = 0.95 + rise;

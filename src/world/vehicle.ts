@@ -46,7 +46,7 @@ const TRACK_HALF = 0.96;
 const MAX_FORWARD_SPEED = 18.5;
 const MAX_REVERSE_SPEED = 8.0;
 const DRIVE_RADIUS = 1.65;
-const EXPLORE_BOUNDARY = 455;
+const EXPLORE_BOUNDARY = 545;
 
 function createWheel(tireMat: THREE.Material, hubMat: THREE.Material): THREE.Group {
   const wheel = new THREE.Group();
@@ -192,15 +192,15 @@ export function createForestryJeep(): ForestryJeepBundle {
   bumperR.position.set(0, 0.66, -2.35);
   bodyPivot.add(bumperR);
 
-  // Twin glowing headlights + brake lights
-  const headSpotL = new THREE.SpotLight(0xfff0c8, 0, 72, Math.PI * 0.19, 0.55, 1.15);
-  const headSpotR = new THREE.SpotLight(0xfff0c8, 0, 72, Math.PI * 0.19, 0.55, 1.15);
+  // Twin glowing headlights + brake lights (physical decay=2 prevents close-range grass whiteout!)
+  const headSpotL = new THREE.SpotLight(0xfff1d2, 0, 96, Math.PI * 0.21, 0.72, 2.0);
+  const headSpotR = new THREE.SpotLight(0xfff1d2, 0, 96, Math.PI * 0.21, 0.72, 2.0);
   const headTargetL = new THREE.Object3D();
   const headTargetR = new THREE.Object3D();
   headSpotL.position.set(-0.68, 1.04, 2.32);
   headSpotR.position.set(0.68, 1.04, 2.32);
-  headTargetL.position.set(-0.68, 0.45, 22);
-  headTargetR.position.set(0.68, 0.45, 22);
+  headTargetL.position.set(-0.68, 0.25, 24);
+  headTargetR.position.set(0.68, 0.25, 24);
   bodyPivot.add(headSpotL, headSpotR, headTargetL, headTargetR);
   headSpotL.target = headTargetL;
   headSpotR.target = headTargetR;
@@ -379,9 +379,9 @@ export function createForestryJeep(): ForestryJeepBundle {
   rootGroup.add(group, dustGroup);
 
   const syncLights = () => {
-    headSpotL.intensity = headlightsOn ? 46 : 0;
-    headSpotR.intensity = headlightsOn ? 46 : 0;
-    headMat.color.setRGB(headlightsOn ? 2.4 : 0.45, headlightsOn ? 2.2 : 0.45, headlightsOn ? 1.7 : 0.42);
+    headSpotL.intensity = headlightsOn ? 96 : 0;
+    headSpotR.intensity = headlightsOn ? 96 : 0;
+    headMat.color.setRGB(headlightsOn ? 1.85 : 0.45, headlightsOn ? 1.68 : 0.45, headlightsOn ? 1.32 : 0.42);
   };
   syncLights();
 

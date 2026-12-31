@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createProceduralFlameMaterial } from '../shaders/flameShader';
 import { createRainGlassMaterial } from '../shaders/rainGlassShader';
 import { attachWetWoodShader } from '../shaders/wetWoodShader';
 import { TOWER_DECK_Y, TOWER_GROUND_Y, TOWER_HEIGHT, TOWER_POS } from './constants';
@@ -75,7 +76,10 @@ function addTimberBeam(
   return mesh;
 }
 
-export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBundle {
+export function createLookoutTower(
+  textures: ProceduralTextureLibrary,
+  topoMapTex?: THREE.CanvasTexture,
+): TowerBundle {
   const group = new THREE.Group();
   group.name = 'Ridge9LookoutTower';
   group.position.set(TOWER_POS.x, TOWER_DECK_Y, TOWER_POS.z);
@@ -829,45 +833,90 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
     }
   }
 
-  // Valley map sheet
-  const mapCanvas = document.createElement('canvas');
-  mapCanvas.width = 256;
-  mapCanvas.height = 192;
-  const mctx = mapCanvas.getContext('2d');
-  if (mctx) {
-    mctx.fillStyle = '#e8dcc0';
-    mctx.fillRect(0, 0, 256, 192);
-    mctx.strokeStyle = '#9b8362';
-    mctx.lineWidth = 1.5;
-    for (let i = 1; i <= 5; i++) {
+  // Shared Valheim-style topographic valley map sheet (falls back cleanly if omitted)
+  let fallbackMapTex: THREE.CanvasTexture | null = null;
+  if (!topoMapTex) {
+    const mapCanvas = document.createElement('canvas');
+    mapCanvas.width = 256;
+    mapCanvas.height = 192;
+    const mctx = mapCanvas.getContext('2d');
+    if (mctx) {
+      mctx.fillStyle = '#e8dcc0';
+      mctx.fillRect(0, 0, 256, 192);
+      mctx.strokeStyle = '#9b8362';
+      mctx.lineWidth = 1.5;
+      for (let i = 1; i <= 5; i++) {
+        mctx.beginPath();
+        mctx.ellipse(128, 96, i * 22, i * 15, 0.15, 0, Math.PI * 2);
+        mctx.stroke();
+      }
+      mctx.fillStyle = '#628b99';
       mctx.beginPath();
-      mctx.ellipse(128, 96, i * 22, i * 15, 0.15, 0, Math.PI * 2);
-      mctx.stroke();
+      mctx.ellipse(128, 66, 36, 18, 0, 0, Math.PI * 2);
+      mctx.fill();
+      mctx.strokeStyle = '#4a3d2f';
+      mctx.lineWidth = 2;
+      mctx.strokeRect(10, 10, 236, 172);
     }
-    mctx.fillStyle = '#628b99';
-    mctx.beginPath();
-    mctx.ellipse(128, 66, 36, 18, 0, 0, Math.PI * 2);
-    mctx.fill();
-    mctx.strokeStyle = '#4a3d2f';
-    mctx.lineWidth = 2;
-    mctx.strokeRect(10, 10, 236, 172);
-    mctx.strokeStyle = 'rgba(74,61,47,0.35)';
-    mctx.lineWidth = 1;
-    for (let g = 1; g < 4; g++) {
-      mctx.beginPath(); mctx.moveTo(10 + g * 59, 10); mctx.lineTo(10 + g * 59, 182); mctx.stroke();
-      mctx.beginPath(); mctx.moveTo(10, 10 + g * 43); mctx.lineTo(246, 10 + g * 43); mctx.stroke();
-    }
+    fallbackMapTex = new THREE.CanvasTexture(mapCanvas);
+    fallbackMapTex.colorSpace = THREE.SRGBColorSpace;
   }
-  const mapTex = new THREE.CanvasTexture(mapCanvas);
-  mapTex.colorSpace = THREE.SRGBColorSpace;
+  const mapTex = topoMapTex ?? fallbackMapTex!;
   const mapSheet = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.68, 0.48),
-    new THREE.MeshStandardMaterial({ map: mapTex, roughness: 0.9 }),
+    new THREE.PlaneGeometry(0.68, 0.68 * 0.88),
+    new THREE.MeshStandardMaterial({ map: mapTex, roughness: 0.92 }),
   );
   mapSheet.rotation.x = -Math.PI / 2;
-  mapSheet.position.set(-0.08, 0.82, 0.04);
+  mapSheet.position.set(-0.08, 0.822, 0.04);
   mapSheet.receiveShadow = true;
   deskGroup.add(mapSheet);
+
+  // Beeswax desk candle in brass saucer holder with procedural teardrop flame + soot wisps
+  const candleGroup = new THREE.Group();
+  candleGroup.position.set(-0.44, 0.818, -0.22);
+  const saucer = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.064, 0.014, 14), brassMat);
+  saucer.position.y = 0.007;
+  saucer.castShadow = true;
+  candleGroup.add(saucer);
+  const waxBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.024, 0.027, 0.125, 12),
+    new THREE.MeshStandardMaterial({ color: 0xe6d4ab, roughness: 0.72, metalness: 0.02 }),
+  );
+  waxBody.position.y = 0.072;
+  waxBody.castShadow = true;
+  candleGroup.add(waxBody);
+  const wick = new THREE.Mesh(new THREE.CylinderGeometry(0.002, 0.002, 0.016, 6), ironMat);
+  wick.position.y = 0.14;
+  candleGroup.add(wick);
+
+  const candleFlameMat = createProceduralFlameMaterial();
+  candleFlameMat.uniforms.uIntensity.value = 0.72;
+  const candleFlameGeo = new THREE.PlaneGeometry(0.036, 0.062);
+  candleFlameGeo.translate(0, 0.031, 0);
+  for (let fi = 0; fi < 2; fi++) {
+    const cf = new THREE.Mesh(candleFlameGeo, candleFlameMat);
+    cf.position.y = 0.142;
+    cf.rotation.y = fi * (Math.PI * 0.5);
+    candleGroup.add(cf);
+  }
+  // Intimate warm candle bounce light (strictly non-blinding!)
+  const candleLight = new THREE.PointLight(0xffa74d, 0.34, 2.4, 2.5);
+  candleLight.position.set(0, 0.21, 0);
+  candleGroup.add(candleLight);
+
+  // Tiny warm rising ember/soot wisps above candle
+  const flameWisps: THREE.Mesh[] = [];
+  const wispGeo = new THREE.OctahedronGeometry(0.008, 0);
+  for (let i = 0; i < 6; i++) {
+    const wm = new THREE.Mesh(
+      wispGeo,
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.3, 0.55, 0.16), transparent: true, opacity: 0.55, depthWrite: false }),
+    );
+    wm.position.set(0, 0.2 + i * 0.05, 0);
+    candleGroup.add(wm);
+    flameWisps.push(wm);
+  }
+  deskGroup.add(candleGroup);
 
   // VHF Radio
   const radioUnit = new THREE.Group();
@@ -959,7 +1008,7 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   deskGroup.add(clipboard);
   const logPage = new THREE.Mesh(
     new THREE.PlaneGeometry(0.20, 0.26),
-    new THREE.MeshStandardMaterial({ color: 0xf2ece0, roughness: 0.95 }),
+    new THREE.MeshStandardMaterial({ color: 0xd0c1a6, roughness: 0.96 }),
   );
   logPage.rotation.x = -Math.PI / 2;
   logPage.rotation.z = 0.22;
@@ -1073,20 +1122,32 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   const doorBezel = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.34, 0.36), ironMat);
   doorBezel.position.set(-0.295, 0.43, 0);
   stoveGroup.add(doorBezel);
-  const stoveEmberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.72, 0.14) });
+  const stoveEmberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 0.44, 0.09) });
   const emberSlit = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.22), stoveEmberMat);
   emberSlit.position.set(-0.317, 0.43, 0);
   emberSlit.rotation.y = -Math.PI / 2;
   stoveGroup.add(emberSlit);
+  // Small animated teardrop flame dancing inside stove window behind charred logs
+  const stoveFlameMat = createProceduralFlameMaterial();
+  stoveFlameMat.uniforms.uIntensity.value = 0.72;
+  const stoveFlameGeo = new THREE.PlaneGeometry(0.14, 0.16);
+  stoveFlameGeo.translate(0, 0.08, 0);
+  const stFlameA = new THREE.Mesh(stoveFlameGeo, stoveFlameMat);
+  stFlameA.position.set(-0.319, 0.35, -0.02);
+  stFlameA.rotation.y = -Math.PI / 2;
+  const stFlameB = new THREE.Mesh(stoveFlameGeo, stoveFlameMat);
+  stFlameB.position.set(-0.32, 0.36, 0.04);
+  stFlameB.rotation.y = -Math.PI / 2 + 0.18;
+  stoveGroup.add(stFlameA, stFlameB);
   // Dark charred log bars inside stove window for realistic depth
   for (let lb = 0; lb < 2; lb++) {
     const innerLog = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.035, 0.24, 6), ironMat);
-    innerLog.position.set(-0.318, 0.39 + lb * 0.055, (lb - 0.5) * 0.05);
+    innerLog.position.set(-0.324, 0.39 + lb * 0.055, (lb - 0.5) * 0.05);
     innerLog.rotation.x = Math.PI * 0.46 + (lb - 0.5) * 0.3;
     stoveGroup.add(innerLog);
   }
   // Soft dancing warm hearth bounce light onto floor & rug (tight 3.2m radius — zero wall bleed!)
-  const stoveGlowLight = new THREE.PointLight(0xff7824, 1.35, 3.2, 2.2);
+  const stoveGlowLight = new THREE.PointLight(0xff7d2b, 0.95, 3.2, 2.3);
   stoveGlowLight.position.set(-0.46, 0.44, 0);
   stoveGroup.add(stoveGlowLight);
 
@@ -1363,13 +1424,36 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
   rope.rotation.x = Math.PI / 2;
   rope.position.set(0, 0.62, -0.36);
   shelfGroup.add(rope);
-  // Oil lantern
-  const lanternBody = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 0.16, 10), new THREE.MeshStandardMaterial({ color: 0x8f2d24, roughness: 0.5, metalness: 0.4 }));
+  // Kerosene oil lantern with glass chimney & animated teardrop flame
+  const lanternBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.075, 0.085, 0.16, 10),
+    new THREE.MeshStandardMaterial({ color: 0x8f2d24, roughness: 0.48, metalness: 0.42 }),
+  );
   lanternBody.position.set(0, 1.02, 0.35);
+  lanternBody.castShadow = true;
   shelfGroup.add(lanternBody);
-  const lanternGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.12, 10), new THREE.MeshBasicMaterial({ color: 0xffd07a }));
-  lanternGlass.position.set(0, 1.15, 0.35);
+  const lanternGlass = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.056, 0.058, 0.14, 12, 1, true),
+    new THREE.MeshPhysicalMaterial({ color: 0xffe8c2, transparent: true, opacity: 0.28, roughness: 0.18, depthWrite: false, side: THREE.DoubleSide }),
+  );
+  lanternGlass.position.set(0, 1.16, 0.35);
   shelfGroup.add(lanternGlass);
+  const lanternCap = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.025, 12), ironMat);
+  lanternCap.position.set(0, 1.24, 0.35);
+  shelfGroup.add(lanternCap);
+  const lanternFlameMat = createProceduralFlameMaterial();
+  lanternFlameMat.uniforms.uIntensity.value = 0.78;
+  const lfGeo = new THREE.PlaneGeometry(0.042, 0.076);
+  lfGeo.translate(0, 0.038, 0);
+  for (let fi = 0; fi < 2; fi++) {
+    const lf = new THREE.Mesh(lfGeo, lanternFlameMat);
+    lf.position.set(0, 1.105, 0.35);
+    lf.rotation.y = fi * (Math.PI * 0.5);
+    shelfGroup.add(lf);
+  }
+  const lanternLight = new THREE.PointLight(0xffab52, 0.42, 2.5, 2.4);
+  lanternLight.position.set(0, 1.17, 0.35);
+  shelfGroup.add(lanternLight);
   // Canned rations
   const canMat = new THREE.MeshStandardMaterial({ color: 0xaab0b4, metalness: 0.72, roughness: 0.38 });
   for (const cz of [-0.08, 0.06, 0.18]) {
@@ -1684,10 +1768,31 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       }
       mp.needsUpdate = true;
 
-      // Subtle stove ember & warm hearth bounce light pulse
-      const ep = 0.72 + Math.sin(elapsedTime * 6.5) * 0.20 + Math.cos(elapsedTime * 11.3) * 0.08;
-      stoveEmberMat.color.setRGB(2.3 * ep, 0.68 * ep, 0.14 * ep);
-      stoveGlowLight.intensity = 1.15 + ep * 0.65;
+      // Subtle stove ember & procedural teardrop flames reacting to cabin door draft!
+      const draft = doorOpen ? Math.min(1.0, 0.38 + windStrength * 0.42) : 0.08;
+      candleFlameMat.uniforms.uTime.value = elapsedTime;
+      candleFlameMat.uniforms.uDraft.value = draft;
+      lanternFlameMat.uniforms.uTime.value = elapsedTime + 2.3;
+      lanternFlameMat.uniforms.uDraft.value = draft * 0.45;
+      stoveFlameMat.uniforms.uTime.value = elapsedTime + 5.1;
+      stoveFlameMat.uniforms.uDraft.value = 0.2;
+
+      const cFlick = 0.88 + Math.sin(elapsedTime * 13.5) * 0.08 + Math.cos(elapsedTime * 21.1) * (0.04 + draft * 0.06);
+      candleLight.intensity = 0.34 * cFlick;
+      lanternLight.intensity = 0.38 * (0.92 + Math.sin(elapsedTime * 9.1) * 0.06);
+
+      flameWisps.forEach((w, i) => {
+        const rise = (elapsedTime * 0.42 + i * 0.14) % 0.72;
+        w.position.y = 0.21 + rise;
+        w.position.x = Math.sin(elapsedTime * 3.1 + i * 1.9) * (0.015 + rise * (0.06 + draft * 0.14));
+        w.position.z = Math.cos(elapsedTime * 2.6 + i * 1.4) * (0.012 + rise * 0.04);
+        w.scale.setScalar(Math.max(0.2, 1.0 - rise / 0.72));
+        (w.material as THREE.MeshBasicMaterial).opacity = Math.max(0.0, 0.52 * (1 - rise / 0.72));
+      });
+
+      const ep = 0.76 + Math.sin(elapsedTime * 6.5) * 0.14 + Math.cos(elapsedTime * 11.3) * 0.06;
+      stoveEmberMat.color.setRGB(1.42 * ep, 0.44 * ep, 0.09 * ep);
+      stoveGlowLight.intensity = 0.85 + ep * 0.35;
 
       glassMat.uniforms.uTime.value = elapsedTime;
 
@@ -1743,23 +1848,24 @@ export function createLookoutTower(textures: ProceduralTextureLibrary): TowerBun
       glassMat.uniforms.uBaseOpacity.value = (0.04 + windowWarmth * 0.03) * binoClear + 0.012 * (1 - binoClear);
       glassMat.uniforms.uWarmth.value = windowWarmth * binoClear;
       glassMat.uniforms.uRainIntensity.value = lastRainIntensity * binoClear;
-      moteMat.opacity = 0.18 + windowWarmth * 0.20;
+      moteMat.opacity = 0.16 + windowWarmth * 0.16;
 
       if (!surgeActive) {
-        const lit = powerOnline ? Math.min(1, lampIntensity / 8.0) : 0;
+        const lit = powerOnline ? Math.min(1, lampIntensity / 6.8) : 0;
         pendantBulbMat.color.setRGB(
-          powerOnline ? 0.78 + lit * 1.05 : 0.24,
-          powerOnline ? 0.66 + lit * 0.78 : 0.22,
-          powerOnline ? 0.48 + lit * 0.34 : 0.20,
+          powerOnline ? 0.65 + lit * 0.68 : 0.22,
+          powerOnline ? 0.54 + lit * 0.52 : 0.20,
+          powerOnline ? 0.38 + lit * 0.24 : 0.18,
         );
       }
     },
     dispose() {
-      mapTex.dispose();
+      fallbackMapTex?.dispose();
       moteTex.dispose();
       moteGeo.dispose();
       moteMat.dispose();
       steamGeo.dispose();
+      wispGeo.dispose();
       snapshotTexList.forEach((t) => t.dispose());
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {

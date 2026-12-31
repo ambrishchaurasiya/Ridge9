@@ -128,51 +128,68 @@ export function createTerrainPbrMaterial(
         );
         vec4 r9Splat = texture2D(uSplatMap, splatUv);
 
-        // Multi-scale rotated ground micro-detail so distant slopes stay crisp without repetition
+        // Multi-scale rotated ground micro-detail so distant slopes & close turf stay lush without repetition
         vec2 r9UvRot = mat2(0.80, -0.60, 0.60, 0.80) * r9P.xz;
-        float mCoarse = texture2D(uMicroMap, r9P.xz * 0.0065).r;
-        float mMid    = texture2D(uMicroMap, r9UvRot * 0.024).r;
-        float mFine   = texture2D(uMicroMap, r9P.xz * 0.095).r;
-        float microShade = mix(0.90, 1.10, mMid * 0.6 + mFine * 0.4);
+        vec2 r9UvRot2 = mat2(0.54, 0.84, -0.84, 0.54) * r9P.xz;
+        float mCoarse = texture2D(uMicroMap, r9P.xz * 0.0052).r;
+        float mMacro  = texture2D(uMicroMap, r9UvRot2 * 0.0145).r;
+        float mMid    = texture2D(uMicroMap, r9UvRot * 0.028).r;
+        float mFine   = texture2D(uMicroMap, r9P.xz * 0.115).r;
+        float mBlade  = texture2D(uMicroMap, r9UvRot * 0.34).r;
+        float microShade = mix(0.82, 1.16, mMid * 0.45 + mFine * 0.35 + mBlade * 0.20);
 
         // Triplanar stratified granite sampling (two scales to kill tiling!)
         vec3 rockMacro = r9SampleTriplanar(uRockMap, r9P, r9W, 0.014);
-        vec3 rockMicro = r9SampleTriplanar(uRockMap, r9P, r9W, 0.052);
-        vec3 rockCol = mix(rockMacro, rockMicro, 0.36);
+        vec3 rockMicro = r9SampleTriplanar(uRockMap, r9P, r9W, 0.056);
+        vec3 rockCol = mix(rockMacro, rockMicro, 0.42);
         vec3 rockWarmTint = vec3(1.12, 0.98, 0.86);
-        vec3 rockCoolTint = vec3(0.88, 0.87, 0.89);
+        vec3 rockCoolTint = vec3(0.86, 0.86, 0.89);
         rockCol *= mix(rockWarmTint, rockCoolTint, smoothstep(0.32, 0.78, mCoarse));
 
-        // Base biome palette (linear-friendly values)
-        vec3 lakeBedCol    = vec3(0.055, 0.075, 0.068);
-        vec3 drySandCol    = vec3(0.36, 0.25, 0.15) * microShade;
-        vec3 wetSandCol    = vec3(0.11, 0.082, 0.055) * mix(0.90, 1.10, mFine);
-        vec3 meadowCol     = mix(vec3(0.145, 0.195, 0.075), vec3(0.20, 0.22, 0.092), mCoarse) * microShade;
-        vec3 forestFloor   = mix(vec3(0.084, 0.125, 0.054), vec3(0.122, 0.110, 0.058), mMid * 0.65) * microShade;
-        vec3 dampSoilCol   = vec3(0.098, 0.080, 0.058) * microShade;
+        // Rich organic biome palette matched cleanly to 3D grass-blade root AO
+        vec3 lakeBedCol    = vec3(0.050, 0.072, 0.064);
+        vec3 drySandCol    = vec3(0.34, 0.24, 0.145) * microShade;
+        vec3 wetSandCol    = vec3(0.10, 0.076, 0.052) * mix(0.88, 1.12, mFine);
+        vec3 lushMossTurf  = vec3(0.088, 0.145, 0.052) * microShade;
+        vec3 goldenMeadow  = vec3(0.185, 0.195, 0.076) * microShade;
+        vec3 needleLitter  = vec3(0.078, 0.066, 0.036) * mix(0.85, 1.15, mFine);
+        vec3 dampSoilCol   = vec3(0.086, 0.068, 0.048) * microShade;
+        vec3 screeGravel   = vec3(0.185, 0.172, 0.155) * mix(0.80, 1.18, mFine);
         vec3 frostCol      = vec3(0.56, 0.54, 0.52) * mix(0.92, 1.08, mFine);
-        vec3 gravelRoadCol = vec3(0.28, 0.18, 0.105) * mix(0.88, 1.12, mFine);
-        vec3 rutDirtCol    = vec3(0.14, 0.088, 0.050) * mix(0.90, 1.10, mMid);
-        vec3 shoulderCol   = vec3(0.21, 0.155, 0.10) * microShade;
+        vec3 gravelRoadCol = vec3(0.26, 0.17, 0.10) * mix(0.84, 1.14, mFine);
+        vec3 rutDirtCol    = vec3(0.125, 0.078, 0.044) * mix(0.88, 1.12, mMid);
+        vec3 shoulderCol   = vec3(0.195, 0.142, 0.092) * microShade;
+
+        // Dual-scale macro+micro meadow breakup (eliminates uniform painted green!)
+        float dryPatch = smoothstep(0.34, 0.74, mCoarse * 0.65 + mMacro * 0.35);
+        vec3 meadowCol = mix(lushMossTurf, goldenMeadow, dryPatch);
+        // Subtle dark grass-root micro-stipple matching 3D blade bases
+        meadowCol *= mix(0.80, 1.08, smoothstep(0.22, 0.78, mBlade * 0.6 + mFine * 0.4));
+
+        vec3 forestFloor = mix(lushMossTurf * 0.78, needleLitter, smoothstep(0.28, 0.72, mMacro * 0.55 + mMid * 0.45));
 
         // Elevation-based biome transition
         vec3 r9Alb = lakeBedCol;
         r9Alb = mix(r9Alb, drySandCol, smoothstep(uWaterLevel - 0.7, uWaterLevel + 0.9, r9Elev));
-        vec3 lowVeg = mix(meadowCol, forestFloor, smoothstep(0.35, 0.75, mCoarse));
+        vec3 lowVeg = mix(meadowCol, forestFloor, smoothstep(0.42, 0.80, mCoarse));
         r9Alb = mix(r9Alb, lowVeg, smoothstep(uWaterLevel + 1.0, uWaterLevel + 5.2, r9Elev));
 
-        // Transition toward darker conifer needle floor across mid slopes
+        // Darken pine-needle litter & subtle canopy AO beneath dense conifer stands
         float forestMix = smoothstep(14.0, 48.0, r9Elev) * (1.0 - smoothstep(115.0, 165.0, r9Elev));
-        r9Alb = mix(r9Alb, forestFloor, forestMix * 0.56);
+        r9Alb = mix(r9Alb, forestFloor * 0.84, forestMix * 0.66);
 
         // Moisture hollows & mossy scree darken soil
         float moistMix = clamp(r9Splat.b * (1.0 - r9Slope * 1.4), 0.0, 1.0);
-        r9Alb = mix(r9Alb, dampSoilCol, moistMix * 0.52);
+        r9Alb = mix(r9Alb, dampSoilCol, moistMix * 0.58);
+
+        // Gritty gravel / talus scree transition edging steep rocky faces
+        float screeMask = smoothstep(0.08, 0.22, r9Slope) * (1.0 - smoothstep(0.24, 0.38, r9Slope));
+        r9Alb = mix(r9Alb, screeGravel, screeMask * 0.52 * smoothstep(0.25, 0.72, mMid));
 
         // Steep cliff faces blend smoothly to triplanar granite (zero stretch!)
         float highRockBias = smoothstep(105.0, 178.0, r9Elev) * 0.55;
         float rockMask = clamp(smoothstep(0.14, 0.36, r9Slope + highRockBias * 0.28), 0.0, 1.0);
-        float rockAO = mix(0.80, 1.05, smoothstep(0.2, 0.8, rockMacro.r));
+        float rockAO = mix(0.76, 1.06, smoothstep(0.2, 0.8, rockMacro.r));
         r9Alb = mix(r9Alb, rockCol * rockAO, rockMask);
 
         // Subtle high-elevation frost / mineral dusting on tallest distant ridge peaks
@@ -181,16 +198,16 @@ export function createTerrainPbrMaterial(
 
         // Ground contact dirt/gravel pads under tower, cabin, and radio shed
         float padMix = r9Splat.a * (1.0 - smoothstep(0.26, 0.45, r9Slope));
-        r9Alb = mix(r9Alb, shoulderCol * 0.84, padMix * 0.68);
+        r9Alb = mix(r9Alb, shoulderCol * 0.82, padMix * 0.72);
 
-        // Seamless South winding dirt logging road with gravel shoulders & damp twin wheel ruts
+        // Seamless winding dirt trails & logging road with gravel shoulders & damp twin wheel ruts
         float roadAmt = r9Splat.r * smoothstep(uWaterLevel + 0.4, uWaterLevel + 1.4, r9Elev);
         float shoulderEdge = smoothstep(0.04, 0.42, roadAmt);
         float coreRoad = smoothstep(0.32, 0.82, roadAmt);
         float ruts = r9Splat.g * coreRoad;
-        r9Alb = mix(r9Alb, shoulderCol, shoulderEdge * 0.78);
-        r9Alb = mix(r9Alb, gravelRoadCol, coreRoad * 0.92);
-        r9Alb = mix(r9Alb, rutDirtCol, ruts * 0.85);
+        r9Alb = mix(r9Alb, shoulderCol, shoulderEdge * 0.80);
+        r9Alb = mix(r9Alb, gravelRoadCol, coreRoad * 0.94);
+        r9Alb = mix(r9Alb, rutDirtCol, ruts * 0.86);
 
         // Glossy darkened wet shoreline band (water level up to ~1.25m, organic noise edge!)
         float wetEdge = uWaterLevel + 1.15 + (mMid - 0.5) * 0.62;
@@ -199,10 +216,10 @@ export function createTerrainPbrMaterial(
         r9Alb = mix(r9Alb, wetSandCol, wetBand * 0.82);
 
         // Storm rain darkens soil, gravel road, and exposed rock slightly
-        r9Alb *= mix(1.0, 0.78, uRainWetness * (0.45 + 0.55 * clamp(roadAmt + rockMask * 0.5, 0.0, 1.0)));
+        r9Alb *= mix(1.0, 0.76, uRainWetness * (0.45 + 0.55 * clamp(roadAmt + rockMask * 0.5, 0.0, 1.0)));
 
         // Gentle macro slope AO darkening in concavities/under cliffs
-        r9Alb *= mix(1.0, 0.84, smoothstep(0.18, 0.65, r9Slope) * (1.0 - rockMask * 0.5));
+        r9Alb *= mix(1.0, 0.80, smoothstep(0.16, 0.62, r9Slope) * (1.0 - rockMask * 0.45));
 
         // Subtle procedural moving cloud shadows drifting slowly across the 2km valley
         vec2 cShadUv1 = r9P.xz * 0.00145 + vec2(uTime * 0.011, uTime * 0.0045);
@@ -219,11 +236,12 @@ export function createTerrainPbrMaterial(
         /* glsl */ `
         #include <roughnessmap_fragment>
         float r9RockRough = r9SampleTriplanar(uRockRoughMap, r9P, r9W, 0.022).g;
-        float r9Rough = mix(0.95, 0.90, mFine);
-        r9Rough = mix(r9Rough, max(0.84, r9RockRough), rockMask);
-        r9Rough = mix(r9Rough, 0.74, ruts * 0.8);
+        // Matte moss/turf vs subtly smoother damp soil, pebbles & worn ruts
+        float r9Rough = mix(0.97, 0.82, smoothstep(0.25, 0.80, mFine * 0.5 + moistMix * 0.5));
+        r9Rough = mix(r9Rough, max(0.82, r9RockRough), rockMask);
+        r9Rough = mix(r9Rough, 0.68, ruts * 0.85);
         r9Rough = mix(r9Rough, 0.22, wetBand * 0.90); // Glossy wet shoreline catching sky/sun!
-        r9Rough = mix(r9Rough, 0.34, uRainWetness * (0.35 + roadAmt * 0.5 + rockMask * 0.35));
+        r9Rough = mix(r9Rough, 0.32, uRainWetness * (0.35 + roadAmt * 0.55 + rockMask * 0.35));
         roughnessFactor = clamp(r9Rough, 0.18, 0.98);
         `,
       )
@@ -231,14 +249,15 @@ export function createTerrainPbrMaterial(
         '#include <normal_fragment_maps>',
         /* glsl */ `
         #include <normal_fragment_maps>
-        // Gentle un-normalized distance-attenuated triplanar normal detail (zero backlit sparkles!)
+        // Stronger tactile turf/soil + triplanar cliff normal relief (attenuated cleanly with distance)
         float r9CamDist = length(vViewPosition);
-        float r9DetailFade = 1.0 - smoothstep(90.0, 520.0, r9CamDist) * 0.65;
-        vec3 tnX = texture2D(uRockNormalMap, r9P.zy * 0.032).xyz * 2.0 - 1.0;
-        vec3 tnY = texture2D(uRockNormalMap, r9P.xz * 0.032).xyz * 2.0 - 1.0;
-        vec3 tnZ = texture2D(uRockNormalMap, r9P.xy * 0.032).xyz * 2.0 - 1.0;
-        vec3 triRaw = vec3(0.0, tnX.y, tnX.x) * r9W.x + vec3(tnY.x, 0.0, tnY.y) * r9W.y + vec3(tnZ.x, tnZ.y, 0.0) * r9W.z;
-        float nStrength = mix(0.06, 0.28, rockMask) * (1.0 - wetBand * 0.75) * r9DetailFade;
+        float r9DetailFade = 1.0 - smoothstep(105.0, 560.0, r9CamDist) * 0.58;
+        vec3 tnX = texture2D(uRockNormalMap, r9P.zy * 0.036).xyz * 2.0 - 1.0;
+        vec3 tnY = texture2D(uRockNormalMap, r9P.xz * 0.048).xyz * 2.0 - 1.0;
+        vec3 tnYFine = texture2D(uRockNormalMap, r9P.xz * 0.19).xyz * 2.0 - 1.0;
+        vec3 tnZ = texture2D(uRockNormalMap, r9P.xy * 0.036).xyz * 2.0 - 1.0;
+        vec3 triRaw = vec3(0.0, tnX.y, tnX.x) * r9W.x + vec3(tnY.x * 0.65 + tnYFine.x * 0.35, 0.0, tnY.y * 0.65 + tnYFine.y * 0.35) * r9W.y + vec3(tnZ.x, tnZ.y, 0.0) * r9W.z;
+        float nStrength = mix(0.16, 0.36, max(rockMask, roadAmt * 0.55)) * (1.0 - wetBand * 0.72) * r9DetailFade;
         normal = normalize(normal + mat3(viewMatrix) * (triRaw * nStrength));
         `,
       )
@@ -255,7 +274,7 @@ export function createTerrainPbrMaterial(
       );
   };
 
-  material.customProgramCacheKey = () => 'ridge9-terrain-pbr-triplanar-v3';
+  material.customProgramCacheKey = () => 'ridge9-terrain-pbr-triplanar-v4';
   return {
     material,
     setCloudShadows(strength: number) {

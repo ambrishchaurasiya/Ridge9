@@ -1658,3 +1658,383 @@ body.pointer-locked #game-canvas {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Milestone 9: Steam-Grade Editorial Main Menu & Valheim Topographic Map     */
+/* -------------------------------------------------------------------------- */
+.entry-overlay.steam-menu {
+  align-items: flex-start;
+  justify-content: center;
+  padding: clamp(24px, 6vh, 64px) clamp(26px, 5vw, 72px);
+  background: linear-gradient(
+    90deg,
+    rgba(10, 12, 14, 0.72) 0%,
+    rgba(10, 12, 14, 0.34) 34%,
+    rgba(10, 12, 14, 0.04) 64%,
+    rgba(10, 12, 14, 0.0) 100%
+  );
+}
+
+.steam-menu-rail {
+  width: min(360px, 84vw);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: clamp(14px, 3vh, 26px);
+}
+
+.steam-title-wrap {
+  text-align: left;
+}
+
+.steam-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.24em;
+  color: rgba(242, 190, 122, 0.88);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.72);
+  margin-bottom: 4px;
+}
+
+.steam-title {
+  font-family: var(--font-display);
+  font-size: clamp(38px, 6vw, 68px);
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  line-height: 0.96;
+  color: #f6ecda;
+  text-shadow: 0 6px 32px rgba(0, 0, 0, 0.56);
+}
+
+.steam-subtitle {
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: clamp(9.5px, 1.1vw, 11.5px);
+  letter-spacing: 0.28em;
+  color: rgba(235, 224, 204, 0.78);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.75);
+}
+
+.steam-nav {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+}
+
+.steam-nav-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-left: 2px solid transparent;
+  padding: 6px 14px 6px 10px;
+  color: rgba(246, 236, 218, 0.78);
+  font-family: var(--font-display);
+  font-size: clamp(16px, 2vw, 21px);
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.8);
+  transition: color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+.steam-nav-btn:hover {
+  color: #fff6e6;
+  border-left-color: #e8b068;
+  transform: translateX(6px);
+}
+
+.steam-nav-btn.steam-nav-accent {
+  color: #f4c686;
+}
+
+.steam-nav-btn.steam-nav-quit:hover {
+  border-left-color: #e25c4c;
+  color: #ffd0c8;
+}
+
+.steam-nav-meta {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: rgba(246, 236, 218, 0.62);
+  font-weight: 400;
+}
+
+.steam-shift-picker {
+  width: min(320px, 86vw);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.steam-picker-kicker {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.22em;
+  color: rgba(242, 190, 122, 0.85);
+  margin-bottom: 2px;
+}
+
+.steam-shift-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.steam-shift-item {
+  appearance: none;
+  text-align: left;
+  padding: 7px 12px;
+  border-radius: 4px;
+  background: rgba(16, 19, 22, 0.66);
+  border: 1px solid rgba(240, 228, 206, 0.14);
+  border-left: 2px solid rgba(240, 228, 206, 0.26);
+  backdrop-filter: blur(8px);
+  color: #f5ebd8;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.steam-shift-item.accent {
+  border-left-color: #e8b068;
+}
+
+.steam-shift-item:hover {
+  background: rgba(28, 32, 36, 0.86);
+  border-color: rgba(232, 176, 104, 0.55);
+  border-left-color: #f2be78;
+  transform: translateX(4px);
+}
+
+.steam-shift-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.steam-shift-sub {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: rgba(235, 224, 204, 0.68);
+}
+
+.steam-back-btn {
+  appearance: none;
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 4px 2px;
+  background: transparent;
+  border: none;
+  color: rgba(240, 228, 206, 0.66);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+  cursor: pointer;
+}
+
+.steam-back-btn:hover {
+  color: #f2be78;
+}
+
+.steam-footer-meta {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.18em;
+  color: rgba(235, 224, 204, 0.48);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.78);
+}
+
+/* Unified matte charcoal/slate + muted parchment/amber cards */
+.settings-card,
+.status-card,
+.radio-card,
+.map-card {
+  background: rgba(16, 19, 22, 0.94);
+  border: 1px solid rgba(232, 220, 198, 0.18);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.68);
+}
+
+/* Valheim-Style Topographic Map Overlay */
+.topo-map-card {
+  width: min(560px, 92vw);
+}
+
+.topo-map-frame {
+  position: relative;
+  width: 100%;
+  max-width: 480px;
+  aspect-ratio: 1 / 1;
+  margin: 0 auto;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 2px solid rgba(118, 88, 52, 0.78);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  background: #cbb68f;
+}
+
+.topo-map-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.topo-map-overlay-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+@keyframes objPulseRing {
+  0% { r: 9; opacity: 0.95; }
+  70% { r: 22; opacity: 0.15; }
+  100% { r: 24; opacity: 0; }
+}
+
+.map-obj-pulse {
+  animation: objPulseRing 1.8s ease-out infinite;
+}
+
+.topo-map-legend {
+  margin-top: 8px;
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: rgba(235, 224, 204, 0.74);
+}
+
+.topo-map-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.lg-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.lg-player { background: #fff3dc; border: 1.5px solid #5b2814; }
+.lg-jeep { background: #5e7c4f; border: 1px solid #d4cbb8; border-radius: 2px; }
+.lg-note { background: #9c2c1f; border: 1px solid #f7e6c4; }
+.lg-obj { background: #ff6a54; border: 1px solid #fff3e0; }
+
+/* Short viewport safety (e.g. 640x360) */
+@media (max-height: 460px) {
+  .entry-overlay.steam-menu {
+    padding: 16px 26px;
+  }
+  .steam-menu-rail {
+    gap: 10px;
+  }
+  .steam-title {
+    font-size: 36px;
+  }
+  .steam-subtitle {
+    margin-top: 4px;
+    font-size: 8.5px;
+  }
+  .steam-nav-btn {
+    padding: 4px 10px 4px 8px;
+    font-size: 14px;
+  }
+  .steam-shift-item {
+    padding: 4px 9px;
+  }
+  .steam-shift-title {
+    font-size: 11px;
+  }
+  .steam-shift-sub {
+    display: none;
+  }
+  .topo-map-card {
+    width: min(330px, 88vw);
+    padding: 8px 12px;
+  }
+  .topo-map-frame {
+    max-width: 220px;
+  }
+  .topo-map-legend {
+    margin-top: 4px;
+    font-size: 8px;
+    gap: 8px;
+  }
+  .settings-card {
+    width: min(616px, 96vw);
+    padding: 8px 13px;
+    max-height: 96vh;
+    overflow: hidden;
+  }
+  .settings-card .modal-header {
+    margin-bottom: 4px;
+  }
+  .settings-card .modal-title {
+    font-size: 14px;
+  }
+  .settings-card .settings-col {
+    gap: 3px;
+  }
+  .settings-card .settings-section-label {
+    margin-top: 3px !important;
+    margin-bottom: 1px;
+    font-size: 8px;
+  }
+  .settings-card .quality-chip,
+  .settings-card .toggle-chip {
+    padding: 3px 5px;
+    font-size: 8.5px;
+  }
+  .settings-card .controls-ref-grid {
+    padding: 4px 7px;
+    gap: 1.5px 8px;
+    font-size: 8px;
+  }
+  .settings-card .settings-footer {
+    margin-top: 6px;
+  }
+  .settings-card .settings-foot-btn {
+    padding: 4px 12px;
+    font-size: 9.5px;
+  }
+  .settings-slider-row {
+    grid-template-columns: 64px 1fr 38px;
+    gap: 6px;
+  }
+  .settings-lbl,
+  .settings-val {
+    font-size: 9px;
+  }
+}
+
+/* Large desktop scaling (1920x1080+) */
+@media (min-width: 1600px) {
+  .topo-map-card {
+    width: 640px;
+  }
+  .topo-map-frame {
+    max-width: 560px;
+  }
+  .settings-card {
+    width: 760px;
+    padding: 22px 26px;
+  }
+}
+
+

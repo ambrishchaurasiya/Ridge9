@@ -15,6 +15,7 @@ import { COMPOUND_LAYOUT } from './colliders';
 export interface GroundCoverBundle {
   group: THREE.Group;
   setGrassCount: (count: number) => void;
+  setDrawDistance: (meters: number) => void;
   update: (
     elapsedTime: number,
     windStrength: number,
@@ -32,7 +33,32 @@ export interface GroundCoverBundle {
 }
 
 const MAX_GRASS_INSTANCES = 14000;
-const GRASS_TILE_SIZE = 74.0;
+const MAX_OUTER_GRASS = 7200;
+const GRASS_TILE_SIZE = 104.0; // Inner 0-52m radius dense 3-blade ring
+
+function buildOuterGrassTuftGeometry(): THREE.BufferGeometry {
+  const blades: THREE.BufferGeometry[] = [];
+  const specs = [
+    { angle: 0.2, offsetX: -0.09, offsetZ: 0.04, height: 0.85, width: 0.28, curve: 0.24 },
+    { angle: 2.3, offsetX: 0.11, offsetZ: -0.03, height: 0.72, width: 0.26, curve: 0.20 },
+  ];
+  for (const sp of specs) {
+    const verts = [-sp.width * 0.5, -0.04, 0, sp.width * 0.5, -0.04, 0, -sp.width * 0.26, sp.height * 0.55, sp.curve * 0.35, sp.width * 0.26, sp.height * 0.55, sp.curve * 0.35, 0, sp.height, sp.curve];
+    const uvs = [0, 0, 1, 0, 0.2, 0.55, 0.8, 0.55, 0.5, 1];
+    const indices = [0, 1, 2, 1, 3, 2, 2, 3, 4];
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    g.setIndex(indices);
+    g.rotateY(sp.angle);
+    g.computeVertexNormals();
+    blades.push(g);
+  }
+  const merged = mergeGeometries(blades, false);
+  blades.forEach((b) => b.dispose());
+  if (!merged) throw new Error('Failed to merge outer LOD grass tuft.');
+  return merged;
+}
 
 /**
  * Builds a single curved, tapered 3-blade grass tuft geometry (low-poly, high silhouette beauty!).
@@ -278,17 +304,17 @@ export function createGroundCover(): GroundCoverBundle {
       varying float vBackLight;
 
       void main() {
-        vec3 baseLush = vec3(0.11, 0.21, 0.08);
-        vec3 tipLush  = vec3(0.28, 0.42, 0.14);
-        vec3 tipDry   = vec3(0.42, 0.38, 0.16);
+        vec3 baseLush = vec3(0.075, 0.135, 0.046); // Rooted directly into terrain lushMossTurf AO
+        vec3 tipLush  = vec3(0.24, 0.36, 0.12);
+        vec3 tipDry   = vec3(0.38, 0.34, 0.14);
 
-        vec3 tipCol = mix(tipLush, tipDry, smoothstep(0.35, 0.92, vDry));
+        vec3 tipCol = mix(tipLush, tipDry, smoothstep(0.32, 0.90, vDry));
         vec3 albedo = mix(baseLush, tipCol, smoothstep(0.0, 0.9, vHeightT)) * vShade;
 
         // Soft top-lit AO gradient (dark roots, warm sunlit tips)
-        float ao = mix(0.48, 1.08, vHeightT);
+        float ao = mix(0.45, 1.06, vHeightT);
         vec3 lit = albedo * (uAmbientColor * 1.15 + uKeyLightColor * 0.52) * ao;
-        lit += albedo * uSssColor * (0.18 + vBackLight * 0.85) * uSssStrength * vHeightT;
+        lit += albedo * uSssColor * (0.16 + vBackLight * 0.80) * uSssStrength * vHeightT;
 
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
         vec3 finalCol = mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0));
@@ -298,11 +324,10 @@ export function createGroundCover(): GroundCoverBundle {
   });
 
   const grassInst = new THREE.Mesh(grassGeo, grassMat);
-  grassInst.name = 'ScrollingWindGrass';
+  grassInst.name = 'ScrollingWindGrassInner';
   grassInst.frustumCulled = false;
   grassInst.receiveShadow = false;
   grassInst.castShadow = false;
-  (grassGeo as THREE.InstancedBufferGeometry).instanceCount = MAX_GRASS_INSTANCES;
   // Use proper InstancedBufferGeometry so WebGL2 instancing activates cleanly
   const instGrassGeo = new THREE.InstancedBufferGeometry();
   instGrassGeo.copy(grassGeo as unknown as THREE.InstancedBufferGeometry);
@@ -317,6 +342,136 @@ export function createGroundCover(): GroundCoverBundle {
   grassInst.geometry = instGrassGeo;
   grassGeo.dispose();
   group.add(grassInst);
+
+  // Outer LOD ring (52m .. drawDistance): wider sparser 2-blade tufts blending smoothly into turf!
+  const outerGeoBase = buildOuterGrassTuftGeometry();
+  const outerOffsets = new Float32Array(MAX_OUTER_GRASS * 4);
+  const outerSeeds = new Float32Array(MAX_OUTER_GRASS * 2);
+  const OUTER_BASE_TILE = 280.0;
+  for (let i = 0; i < MAX_OUTER_GRASS; i++) {
+    outerOffsets[i * 4] = rng() * OUTER_BASE_TILE;
+    outerOffsets[i * 4 + 1] = rng() * OUTER_BASE_TILE;
+    outerOffsets[i * 4 + 2] = 0.85 + rng() * 1.15;
+    outerOffsets[i * 4 + 3] = rng() * Math.PI * 2;
+    outerSeeds[i * 2] = rng() * 6.283185;
+    outerSeeds[i * 2 + 1] = rng();
+  }
+  const instOuterGeo = new THREE.InstancedBufferGeometry();
+  instOuterGeo.setAttribute('position', outerGeoBase.getAttribute('position'));
+  instOuterGeo.setAttribute('normal', outerGeoBase.getAttribute('normal'));
+  instOuterGeo.setAttribute('uv', outerGeoBase.getAttribute('uv'));
+  instOuterGeo.setAttribute('aOffset', new THREE.InstancedBufferAttribute(outerOffsets, 4));
+  instOuterGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(outerSeeds, 2));
+  instOuterGeo.setIndex(outerGeoBase.getIndex());
+  instOuterGeo.instanceCount = MAX_OUTER_GRASS;
+  instOuterGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 2000);
+  outerGeoBase.dispose();
+
+  const outerUniforms = {
+    uTime: grassUniforms.uTime,
+    uWindStrength: grassUniforms.uWindStrength,
+    uCenterPos: grassUniforms.uCenterPos,
+    uTileSize: { value: OUTER_BASE_TILE },
+    uDrawDist: { value: 140.0 },
+    uWorldSize: grassUniforms.uWorldSize,
+    uHeightMask: grassUniforms.uHeightMask,
+    uKeyLightColor: grassUniforms.uKeyLightColor,
+    uAmbientColor: grassUniforms.uAmbientColor,
+    uFogColor: grassUniforms.uFogColor,
+    uFogDensity: grassUniforms.uFogDensity,
+  };
+
+  const outerMat = new THREE.ShaderMaterial({
+    name: 'Ridge9OuterLodGrass',
+    uniforms: outerUniforms,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      attribute vec4 aOffset;
+      attribute vec2 aSeed;
+      uniform float uTime;
+      uniform float uWindStrength;
+      uniform vec3 uCenterPos;
+      uniform float uTileSize;
+      uniform float uDrawDist;
+      uniform float uWorldSize;
+      uniform sampler2D uHeightMask;
+      varying float vHeightT;
+      varying float vDry;
+      varying float vFogDepth;
+      varying float vShade;
+
+      vec4 sampleWorld(vec2 worldXZ) {
+        vec2 uv = clamp((worldXZ + uWorldSize * 0.5) / uWorldSize, 0.001, 0.999);
+        float texSize = 512.0;
+        vec2 fuv = uv * (texSize - 1.0);
+        vec2 i0 = floor(fuv);
+        vec2 frac = fuv - i0;
+        vec4 t00 = texture2D(uHeightMask, (i0 + vec2(0.0, 0.0) + 0.5) / texSize);
+        vec4 t10 = texture2D(uHeightMask, (i0 + vec2(1.0, 0.0) + 0.5) / texSize);
+        vec4 t01 = texture2D(uHeightMask, (i0 + vec2(0.0, 1.0) + 0.5) / texSize);
+        vec4 t11 = texture2D(uHeightMask, (i0 + vec2(1.0, 1.0) + 0.5) / texSize);
+        float h00 = (t00.r * 255.0 * 256.0 + t00.g * 255.0) / 65535.0;
+        float h10 = (t10.r * 255.0 * 256.0 + t10.g * 255.0) / 65535.0;
+        float h01 = (t01.r * 255.0 * 256.0 + t01.g * 255.0) / 65535.0;
+        float h11 = (t11.r * 255.0 * 256.0 + t11.g * 255.0) / 65535.0;
+        float h = -12.0 + mix(mix(h00, h10, frac.x), mix(h01, h11, frac.x), frac.y) * 272.0;
+        float mask = mix(mix(t00.b, t10.b, frac.x), mix(t01.b, t11.b, frac.x), frac.y);
+        float dry = mix(mix(t00.a, t10.a, frac.x), mix(t01.a, t11.a, frac.x), frac.y);
+        return vec4(h, mask, dry, 1.0);
+      }
+
+      void main() {
+        float halfTile = uTileSize * 0.5;
+        vec2 wrapped = mod(aOffset.xy - uCenterPos.xz + halfTile, uTileSize) - halfTile;
+        vec2 worldXZ = uCenterPos.xz + wrapped;
+        float r = length(wrapped);
+        // Smooth inner fade-in from 36..52m and outer fade-out toward drawDist
+        float ringMask = smoothstep(36.0, 52.0, r) * (1.0 - smoothstep(uDrawDist * 0.68, uDrawDist, r));
+        vec4 wm = sampleWorld(worldXZ);
+        float scale = aOffset.z * wm.y * ringMask;
+        if (scale < 0.05) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        float c = cos(aOffset.w);
+        float s = sin(aOffset.w);
+        vec3 local = vec3(position.x * c - position.z * s, position.y, position.x * s + position.z * c) * scale;
+        float ht = uv.y;
+        float wave = sin(uTime * (1.1 + uWindStrength * 0.6) + worldXZ.x * 0.10 + worldXZ.y * 0.08 + aSeed.x);
+        local.x += wave * (0.14 + uWindStrength * 0.18) * ht * ht;
+        vec3 worldPos = vec3(worldXZ.x + local.x, wm.x + local.y, worldXZ.y + local.z);
+        vec4 mvPos = viewMatrix * vec4(worldPos, 1.0);
+        gl_Position = projectionMatrix * mvPos;
+        vHeightT = ht;
+        vDry = wm.z * 0.72 + aSeed.y * 0.28;
+        vShade = 0.68 + 0.32 * aSeed.y;
+        vFogDepth = -mvPos.z;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uKeyLightColor;
+      uniform vec3 uAmbientColor;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      varying float vHeightT;
+      varying float vDry;
+      varying float vFogDepth;
+      varying float vShade;
+      void main() {
+        vec3 baseCol = vec3(0.082, 0.138, 0.048);
+        vec3 tipCol = mix(vec3(0.18, 0.26, 0.09), vec3(0.28, 0.26, 0.11), smoothstep(0.32, 0.85, vDry));
+        vec3 albedo = mix(baseCol, tipCol, vHeightT) * vShade;
+        vec3 lit = albedo * (uAmbientColor * 1.12 + uKeyLightColor * 0.48) * mix(0.58, 1.0, vHeightT);
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+        gl_FragColor = vec4(mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0)), 1.0);
+      }
+    `,
+  });
+
+  const outerGrassInst = new THREE.Mesh(instOuterGeo, outerMat);
+  outerGrassInst.name = 'ScrollingWindGrassOuterLOD';
+  outerGrassInst.frustumCulled = false;
+  group.add(outerGrassInst);
 
   // ---------------------------------------------------------------------------
   // 2. Natural Ground Clutter: Fallen Logs, Mossy Pebbles, Wildflowers & Mushrooms
@@ -482,6 +637,12 @@ export function createGroundCover(): GroundCoverBundle {
     group,
     setGrassCount(count: number) {
       instGrassGeo.instanceCount = Math.max(0, Math.min(MAX_GRASS_INSTANCES, Math.round(count)));
+      const ratio = Math.max(0.25, Math.min(1, count / MAX_GRASS_INSTANCES));
+      instOuterGeo.instanceCount = Math.round(MAX_OUTER_GRASS * ratio);
+    },
+    setDrawDistance(meters: number) {
+      const clamped = Math.max(60, Math.min(190, meters));
+      outerUniforms.uDrawDist.value = clamped;
     },
     update(
       elapsedTime,
@@ -518,6 +679,8 @@ export function createGroundCover(): GroundCoverBundle {
       heightMaskTex.dispose();
       instGrassGeo.dispose();
       grassMat.dispose();
+      instOuterGeo.dispose();
+      outerMat.dispose();
       pebbleGeo.dispose();
       pebbleMat.dispose();
       logGeo.dispose();

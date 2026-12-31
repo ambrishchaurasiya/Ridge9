@@ -1,7 +1,21 @@
 import type { QualityTier } from './postProcessing';
 
+export type DrawDistanceTier = 'near' | 'medium' | 'far' | 'ultra';
+export type AnisotropyLevel = 0 | 4 | 8 | 16;
+
+export const DRAW_DISTANCE_ORDER: readonly DrawDistanceTier[] = ['near', 'medium', 'far', 'ultra'] as const;
+export const DRAW_DISTANCE_RADIUS: Record<DrawDistanceTier, number> = {
+  near: 75,
+  medium: 105,
+  far: 140,
+  ultra: 175,
+};
+export const ANISOTROPY_ORDER: readonly AnisotropyLevel[] = [0, 4, 8, 16] as const;
+
 export interface Ridge9Settings {
   qualityTier: QualityTier;
+  drawDistance: DrawDistanceTier;
+  anisotropy: AnisotropyLevel;
   masterVolume: number; // 0..1
   ambienceVolume: number; // 0..1
   sfxVolume: number; // 0..1
@@ -36,7 +50,7 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     reflectionsEnabled: false,
     reflectionScale: 0.25,
     rainDropCount: 500,
-    grassCount: 2500,
+    grassCount: 3000,
     weatherEffectsEnabled: true,
   },
   medium: {
@@ -49,7 +63,7 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     reflectionsEnabled: true,
     reflectionScale: 0.40,
     rainDropCount: 900,
-    grassCount: 6000,
+    grassCount: 6500,
     weatherEffectsEnabled: true,
   },
   high: {
@@ -62,7 +76,7 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     reflectionsEnabled: true,
     reflectionScale: 0.65,
     rainDropCount: 1400,
-    grassCount: 10000,
+    grassCount: 11000,
     weatherEffectsEnabled: true,
   },
   ultra: {
@@ -84,6 +98,8 @@ export const QUALITY_ORDER: readonly QualityTier[] = ['low', 'medium', 'high', '
 
 export const DEFAULT_SETTINGS: Ridge9Settings = {
   qualityTier: 'high',
+  drawDistance: 'far',
+  anisotropy: 16,
   masterVolume: 0.72,
   ambienceVolume: 0.85,
   sfxVolume: 0.9,
@@ -107,8 +123,16 @@ export function loadSettings(): Ridge9Settings {
     const tier = QUALITY_ORDER.includes(parsed.qualityTier as QualityTier)
       ? (parsed.qualityTier as QualityTier)
       : DEFAULT_SETTINGS.qualityTier;
+    const drawDist = DRAW_DISTANCE_ORDER.includes(parsed.drawDistance as DrawDistanceTier)
+      ? (parsed.drawDistance as DrawDistanceTier)
+      : DEFAULT_SETTINGS.drawDistance;
+    const aniso = ANISOTROPY_ORDER.includes(parsed.anisotropy as AnisotropyLevel)
+      ? (parsed.anisotropy as AnisotropyLevel)
+      : DEFAULT_SETTINGS.anisotropy;
     return {
       qualityTier: tier,
+      drawDistance: drawDist,
+      anisotropy: aniso,
       masterVolume: clamp(parsed.masterVolume ?? DEFAULT_SETTINGS.masterVolume, 0, 1, DEFAULT_SETTINGS.masterVolume),
       ambienceVolume: clamp(parsed.ambienceVolume ?? DEFAULT_SETTINGS.ambienceVolume, 0, 1, DEFAULT_SETTINGS.ambienceVolume),
       sfxVolume: clamp(parsed.sfxVolume ?? DEFAULT_SETTINGS.sfxVolume, 0, 1, DEFAULT_SETTINGS.sfxVolume),

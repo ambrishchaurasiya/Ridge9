@@ -162,7 +162,7 @@ export function getRoadDistance(x: number, z: number): number {
  */
 export function isInsideRidge9Bounds(x: number, z: number): { inside: boolean; clampedX: number; clampedZ: number } {
   const dist = Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z);
-  const maxR = 455;
+  const maxR = 545;
   if (dist <= maxR) {
     return { inside: true, clampedX: x, clampedZ: z };
   }

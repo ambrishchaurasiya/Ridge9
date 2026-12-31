@@ -1,4 +1,12 @@
-import { QUALITY_ORDER, QUALITY_PRESET_SPECS, type Ridge9Settings } from '../engine/settings';
+import {
+  ANISOTROPY_ORDER,
+  DRAW_DISTANCE_ORDER,
+  QUALITY_ORDER,
+  QUALITY_PRESET_SPECS,
+  type AnisotropyLevel,
+  type DrawDistanceTier,
+  type Ridge9Settings,
+} from '../engine/settings';
 import type { QualityTier } from '../engine/postProcessing';
 
 export interface SettingsOverlayController {
@@ -14,11 +22,13 @@ export interface SettingsOverlayCallbacks {
   onReset: () => Ridge9Settings;
   onToggleFullscreen: () => void;
   onClose: () => void;
+  onUiHover?: () => void;
+  onUiClick?: () => void;
 }
 
 /**
- * Clean Steam-ready Settings & Controls modal accessible from both Main Menu and Pause Menu.
- * Groups Graphics Quality, Audio Mix, Controls, Display (Brightness/Fullscreen), and Keybind Reference.
+ * Clean Steam-grade Settings & Controls modal accessible from both Main Menu and Pause Menu.
+ * Groups Graphics Quality, Draw Distance, Anisotropic Filtering, Audio Mix, Controls & Display.
  */
 export function createSettingsOverlay(
   container: HTMLElement,
@@ -48,7 +58,13 @@ export function createSettingsOverlay(
         <div class="settings-section-label">GRAPHICS QUALITY</div>
         <div class="quality-row" id="settings-quality-row"></div>
 
-        <div class="settings-section-label" style="margin-top:12px;">AUDIO MIX</div>
+        <div class="settings-section-label" style="margin-top:6px;">DRAW DISTANCE</div>
+        <div class="quality-row" id="settings-drawdist-row"></div>
+
+        <div class="settings-section-label" style="margin-top:6px;">ANISOTROPIC FILTERING</div>
+        <div class="quality-row" id="settings-aniso-row"></div>
+
+        <div class="settings-section-label" style="margin-top:8px;">AUDIO MIX</div>
         <div class="settings-slider-row">
           <span class="settings-lbl">Master</span>
           <input type="range" min="0" max="100" step="1" id="set-master" class="settings-range"/>
@@ -91,15 +107,15 @@ export function createSettingsOverlay(
           <button type="button" class="toggle-chip" id="set-fullscreen-btn">FULLSCREEN (F11)</button>
         </div>
 
-        <div class="settings-section-label" style="margin-top:12px;">KEYBINDS</div>
+        <div class="settings-section-label" style="margin-top:8px;">KEYBINDS</div>
         <div class="controls-ref-grid">
           <div><span>WASD</span> Move</div>
           <div><span>RMB</span> Binoculars</div>
           <div><span>F</span> Searchlight</div>
           <div><span>T</span> Thermal / NV</div>
           <div><span>R</span> VHF Radio</div>
-          <div><span>M</span> Sector Map</div>
-          <div><span>E</span> Interact / Breaker</div>
+          <div><span>M</span> Topo Map</div>
+          <div><span>E</span> Interact / Jeep</div>
           <div><span>V</span> Mute Audio</div>
           <div><span>F11</span> Fullscreen</div>
           <div><span>ESC</span> Pause / Close</div>
@@ -116,13 +132,20 @@ export function createSettingsOverlay(
   wrap.appendChild(card);
   container.appendChild(wrap);
 
+  const bindAudio = (el: HTMLElement) => {
+    el.addEventListener('mouseenter', () => callbacks.onUiHover?.());
+    el.addEventListener('click', () => callbacks.onUiClick?.());
+  };
+
   const qualityRow = card.querySelector('#settings-quality-row') as HTMLElement;
   const qualityButtons = new Map<QualityTier, HTMLButtonElement>();
   for (const tier of QUALITY_ORDER) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'quality-chip';
+    b.id = `quality-chip-${tier}`;
     b.textContent = QUALITY_PRESET_SPECS[tier].label;
+    bindAudio(b);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
       state = { ...state, qualityTier: tier };
@@ -131,6 +154,44 @@ export function createSettingsOverlay(
     });
     qualityButtons.set(tier, b);
     qualityRow.appendChild(b);
+  }
+
+  const drawDistRow = card.querySelector('#settings-drawdist-row') as HTMLElement;
+  const drawDistButtons = new Map<DrawDistanceTier, HTMLButtonElement>();
+  for (const dd of DRAW_DISTANCE_ORDER) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'quality-chip';
+    b.id = `drawdist-chip-${dd}`;
+    b.textContent = dd.toUpperCase();
+    bindAudio(b);
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state = { ...state, drawDistance: dd };
+      syncUI();
+      callbacks.onChange({ ...state });
+    });
+    drawDistButtons.set(dd, b);
+    drawDistRow.appendChild(b);
+  }
+
+  const anisoRow = card.querySelector('#settings-aniso-row') as HTMLElement;
+  const anisoButtons = new Map<AnisotropyLevel, HTMLButtonElement>();
+  for (const lv of ANISOTROPY_ORDER) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'quality-chip';
+    b.id = `aniso-chip-${lv}`;
+    b.textContent = lv === 0 ? 'OFF' : `${lv}×`;
+    bindAudio(b);
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state = { ...state, anisotropy: lv };
+      syncUI();
+      callbacks.onChange({ ...state });
+    });
+    anisoButtons.set(lv, b);
+    anisoRow.appendChild(b);
   }
 
   const masterEl = card.querySelector('#set-master') as HTMLInputElement;
@@ -148,10 +209,19 @@ export function createSettingsOverlay(
   const muteBtn = card.querySelector('#set-mute-btn') as HTMLButtonElement;
   const invertBtn = card.querySelector('#set-inverty-btn') as HTMLButtonElement;
   const fsBtn = card.querySelector('#set-fullscreen-btn') as HTMLButtonElement;
+  bindAudio(muteBtn);
+  bindAudio(invertBtn);
+  bindAudio(fsBtn);
 
   const syncUI = () => {
     qualityButtons.forEach((btn, tier) => {
       btn.classList.toggle('active', tier === state.qualityTier);
+    });
+    drawDistButtons.forEach((btn, dd) => {
+      btn.classList.toggle('active', dd === state.drawDistance);
+    });
+    anisoButtons.forEach((btn, lv) => {
+      btn.classList.toggle('active', lv === state.anisotropy);
     });
     masterEl.value = String(Math.round(state.masterVolume * 100));
     ambienceEl.value = String(Math.round(state.ambienceVolume * 100));
@@ -221,17 +291,30 @@ export function createSettingsOverlay(
 
   const handleClose = (e: Event) => {
     e.stopPropagation();
+    callbacks.onUiClick?.();
     close();
     callbacks.onClose();
   };
 
-  card.querySelector('#settings-close-btn')?.addEventListener('click', handleClose);
-  card.querySelector('#settings-done-btn')?.addEventListener('click', handleClose);
-  card.querySelector('#settings-reset-btn')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    state = { ...callbacks.onReset() };
-    syncUI();
-  });
+  const closeBtn = card.querySelector('#settings-close-btn') as HTMLElement | null;
+  const doneBtn = card.querySelector('#settings-done-btn') as HTMLElement | null;
+  const resetBtn = card.querySelector('#settings-reset-btn') as HTMLElement | null;
+  if (closeBtn) {
+    closeBtn.addEventListener('mouseenter', () => callbacks.onUiHover?.());
+    closeBtn.addEventListener('click', handleClose);
+  }
+  if (doneBtn) {
+    doneBtn.addEventListener('mouseenter', () => callbacks.onUiHover?.());
+    doneBtn.addEventListener('click', handleClose);
+  }
+  if (resetBtn) {
+    bindAudio(resetBtn);
+    resetBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state = { ...callbacks.onReset() };
+      syncUI();
+    });
+  }
 
   card.addEventListener('click', (e) => e.stopPropagation());
   syncUI();

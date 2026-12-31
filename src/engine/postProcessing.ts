@@ -60,9 +60,9 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
   // Selective HDR bloom at half-resolution (0.5x) for mid-range laptop speed
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
-    0.30, // gentle strength so only true emitters glow cleanly
-    0.42, // soft radius
-    1.12, // high threshold: beacons, flares, fires, red cabin window, headlights, boat lantern, lamp bulb
+    0.24, // intimate soft glow without whiteout halos
+    0.38,
+    1.24, // high threshold: beacons, flares, flames, red cabin window, headlights
   );
   bloomPass.renderToScreen = false;
 
@@ -297,19 +297,19 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
         aoTarget = 0.0;
       } else if (tier === 'medium') {
         bloomEnabled = true;
-        bloomPass.strength = 0.24;
+        bloomPass.strength = 0.20;
         aoEnabled = true;
         grainEnabled = true;
         aoTarget = 0.26;
       } else if (tier === 'high') {
         bloomEnabled = true;
-        bloomPass.strength = 0.30;
+        bloomPass.strength = 0.24;
         aoEnabled = true;
         grainEnabled = true;
         aoTarget = 0.42;
       } else {
         bloomEnabled = true;
-        bloomPass.strength = 0.36;
+        bloomPass.strength = 0.28;
         aoEnabled = true;
         grainEnabled = true;
         aoTarget = 0.48;

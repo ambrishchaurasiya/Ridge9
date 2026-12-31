@@ -12,10 +12,13 @@ import { createPostProcessing, type QualityTier } from './engine/postProcessing'
 import { createRenderer } from './engine/renderer';
 import { attachResizeHandler } from './engine/resize';
 import {
+  DRAW_DISTANCE_RADIUS,
   QUALITY_PRESET_SPECS,
   loadSettings,
   resetSettings,
   saveSettings,
+  type AnisotropyLevel,
+  type DrawDistanceTier,
   type Ridge9Settings,
 } from './engine/settings';
 import { AnomalyManager } from './gameplay/anomalyManager';
@@ -47,6 +50,7 @@ import { createProceduralTextureLibrary } from './world/proceduralTextures';
 import { createSkyDome } from './world/sky';
 import { STORY_NOTES, createStoryNotesWorld, getDispatchIntroForShift, type StoryNoteDef } from './world/storyNotes';
 import { createTerrainMesh, getTerrainHeight } from './world/terrain';
+import { generateValheimTopographicMap } from './world/topographicMap';
 import { createLookoutTower, type CabinInteractableId } from './world/tower';
 import { createTrailMarkersAndSurvivalProps } from './world/trailMarkers';
 import { createForestAndRocks } from './world/trees';
@@ -73,7 +77,7 @@ export interface Ridge9DebugHandle {
   clearEvents: () => void;
   tripBreaker: (surgeGreen?: boolean) => void;
   jumpToClock: (minutes: number) => void;
-  openOverlay: (type: 'radio' | 'map' | 'pause' | 'none') => void;
+  openOverlay: (type: 'radio' | 'map' | 'pause' | 'settings' | 'none') => void;
   triggerFail: (reason?: string) => void;
   triggerTrueEnding: () => void;
   triggerReplacedEnding: () => void;
@@ -104,6 +108,8 @@ export interface Ridge9DebugHandle {
   };
   getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number; mood: string };
   setQualityTier: (tier: QualityTier) => void;
+  setDrawDistance: (dd: DrawDistanceTier) => void;
+  setAnisotropy: (lv: AnisotropyLevel) => void;
   snapToolsNow: () => void;
 }
 
@@ -187,7 +193,8 @@ function bootstrap(): void {
   const landmarks = createLandmarks(textures, colliderGrid);
   scene.add(landmarks.group);
 
-  const tower = createLookoutTower(textures);
+  const topoMap = generateValheimTopographicMap();
+  const tower = createLookoutTower(textures, topoMap.texture);
   scene.add(tower.group);
 
   const compound = createGroundCompound(textures, colliderGrid);
@@ -394,7 +401,7 @@ function bootstrap(): void {
 
   const sectorMap = createSectorMap(uiRoot, () => {
     if (gamePhase === 'playing') input.requestPointerLock();
-  });
+  }, topoMap.dataUrl);
 
   const noteOverlay = createNoteOverlay(uiRoot, () => {
     if (gamePhase === 'playing') input.requestPointerLock();
@@ -802,6 +809,12 @@ function bootstrap(): void {
     weather.setQualityEnabled(spec.weatherEffectsEnabled);
     weather.setRainDrawCount(spec.rainDropCount);
     groundCover.setGrassCount(spec.grassCount);
+    groundCover.setDrawDistance(DRAW_DISTANCE_RADIUS[settings.drawDistance]);
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    textures.applyAnisotropy(settings.anisotropy, maxAniso);
+    const effAniso = settings.anisotropy === 0 ? 1 : Math.min(settings.anisotropy, maxAniso);
+    topoMap.texture.anisotropy = effAniso;
+    topoMap.texture.needsUpdate = true;
     resizeRef?.setPixelRatioCap(spec.pixelRatioCap);
 
     sound.setMasterVolume(settings.masterVolume);
@@ -828,6 +841,8 @@ function bootstrap(): void {
         menu.setVisible(true);
       }
     },
+    onUiHover: () => sound.playUiHover(),
+    onUiClick: () => sound.playUiClick(),
   });
 
   const gameOverlays = createGameOverlays(uiRoot, {
@@ -846,6 +861,8 @@ function bootstrap(): void {
     },
     onReturnMenu: () => returnToMenu(),
     onQuitDesktop: () => window.ridge9Desktop?.quit(),
+    onUiHover: () => sound.playUiHover(),
+    onUiClick: () => sound.playUiClick(),
   });
 
   const menu = createMainMenu(uiRoot, {
@@ -857,6 +874,8 @@ function bootstrap(): void {
       settingsOverlay.open(settings);
     },
     onQuitDesktop: () => window.ridge9Desktop?.quit(),
+    onUiHover: () => sound.playUiHover(),
+    onUiClick: () => sound.playUiClick(),
   });
 
   // 7. Input Handling
@@ -963,6 +982,34 @@ function bootstrap(): void {
     radioOverlay.open(tel.sector);
   };
 
+  const syncSectorMapState = () => {
+    const tel = getActiveTelemetry();
+    const js = jeep.getState();
+    const firstThreat = anomalyManager.activeEvents.find((e) => e.def.category === 'hazard');
+    let objX: number | undefined;
+    let objZ: number | undefined;
+    if (firstThreat) {
+      // Optional soft alert marker derived from active sector center
+      const rowIdx = ['A', 'B', 'C', 'D'].indexOf(firstThreat.def.sector[0] ?? '');
+      const colIdx = Number(firstThreat.def.sector[1] ?? '0') - 1;
+      if (rowIdx >= 0 && colIdx >= 0) {
+        objX = -450 + colIdx * 300;
+        objZ = -450 + rowIdx * 300;
+      }
+    }
+    sectorMap.updateState({
+      playerX: tel.x,
+      playerZ: tel.z,
+      headingDeg: tel.headingDeg,
+      sector: tel.sector,
+      jeepX: js.x,
+      jeepZ: js.z,
+      collectedNoteIds: Array.from(survival.collectedNotes),
+      objectiveX: objX,
+      objectiveZ: objZ,
+    });
+  };
+
   const openMap = () => {
     if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
     tutorialKeysUsed.map = true;
@@ -974,8 +1021,7 @@ function bootstrap(): void {
     radioOverlay.close();
     noteOverlay.close();
     input.exitPointerLock();
-    const tel = getActiveTelemetry();
-    sectorMap.updateHeading(tel.headingDeg, tel.sector);
+    syncSectorMapState();
     sectorMap.open();
   };
 
@@ -1248,6 +1294,7 @@ function bootstrap(): void {
         radioOverlay.close();
         sectorMap.close();
         noteOverlay.close();
+        settingsOverlay.close();
         gameOverlays.hidePause();
         if (type === 'radio') {
           gamePhase = 'playing';
@@ -1257,11 +1304,16 @@ function bootstrap(): void {
         } else if (type === 'map') {
           gamePhase = 'playing';
           sound.setPaused(false);
+          syncSectorMapState();
           sectorMap.open();
         } else if (type === 'pause') {
           gamePhase = 'paused';
           sound.setPaused(true);
           gameOverlays.showPause();
+        } else if (type === 'settings') {
+          settingsReturnTo = gamePhase === 'paused' ? 'pause' : 'menu';
+          menu.setVisible(false);
+          settingsOverlay.open(settings);
         } else {
           gamePhase = 'playing';
           sound.setPaused(false);
@@ -1355,6 +1407,12 @@ function bootstrap(): void {
       },
       setQualityTier(tier) {
         applySettings({ ...settings, qualityTier: tier }, false);
+      },
+      setDrawDistance(dd) {
+        applySettings({ ...settings, drawDistance: dd }, false);
+      },
+      setAnisotropy(lv) {
+        applySettings({ ...settings, anisotropy: lv }, false);
       },
       snapToolsNow() {
         const z = debugZoomOverride ?? input.state.zoomHeld;
@@ -1474,7 +1532,7 @@ function bootstrap(): void {
       }
       if (moveRes.hitBoundary && boundaryToastCooldown <= 0) {
         boundaryToastCooldown = 4.0;
-        hud.showToast('Impassable ridge ahead — return to Ridge 9 trails.', 3200);
+        hud.showToast('Steep ridge boundary — staying inside Ridge 9 basin.', 3200);
       }
       if (shiftClock.currentShift.id === 'tutorial') {
         const distFromCenter = Math.hypot(camera.position.x - TOWER_POS.x, camera.position.z - TOWER_POS.z);
@@ -1733,7 +1791,7 @@ function bootstrap(): void {
 
     const telemetry = getActiveTelemetry();
     if (sectorMap.isOpen()) {
-      sectorMap.updateHeading(telemetry.headingDeg, telemetry.sector);
+      syncSectorMapState();
     }
 
     const interactTarget = activePlay ? getCombinedInteractTarget(camera.position, tmpCamDir) : null;
@@ -1811,6 +1869,7 @@ function bootstrap(): void {
     trailWorld.dispose();
     compound.dispose();
     tower.dispose();
+    topoMap.dispose();
     landmarks.dispose();
     forest.dispose();
     lake.dispose();

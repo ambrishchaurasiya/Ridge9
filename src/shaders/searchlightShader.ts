@@ -76,25 +76,25 @@ export function createSearchlightConeMaterial(): THREE.ShaderMaterial {
         float distNorm = 1.0 - vUv.y;
 
         // Soft entry near bulb and smooth atmospheric falloff outward
-        float entryFade = smoothstep(0.0, 0.08, distNorm);
-        float axialFade = pow(1.0 - distNorm, 1.85);
+        float entryFade = smoothstep(0.0, 0.12, distNorm);
+        float axialFade = pow(1.0 - distNorm, 2.05);
 
         // Smooth squared Fresnel edge softening (eliminates hard cardboard cone edge!)
         float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
-        float edge = pow(ndotv, 2.35);
+        float edge = pow(ndotv, 2.55);
 
         // Dual-layer scrolling volumetric mist wisps inside the shaft
         float mist1 = noise2(vec2(vUv.x * 5.0 + uTime * 0.08, distNorm * 9.0 - uTime * 0.35));
         float mist2 = noise2(vec2(vUv.x * 11.0 - uTime * 0.14, distNorm * 18.0 - uTime * 0.52));
-        float mistMod = mix(0.84, 1.18, mist1 * 0.62 + mist2 * 0.38);
+        float mistMod = mix(0.84, 1.16, mist1 * 0.62 + mist2 * 0.38);
 
         // Subtle sparkling rain/dust motes catching the beam
         float moteGrid = hash21(floor(vec2(vUv.x * 46.0 + uTime * 1.1, distNorm * 32.0 + uTime * (1.8 + uRainIntensity * 5.5))));
-        float motes = smoothstep(0.955 - uRainIntensity * 0.04, 0.995, moteGrid) * (0.25 + uRainIntensity * 0.75);
+        float motes = smoothstep(0.96 - uRainIntensity * 0.035, 0.995, moteGrid) * (0.22 + uRainIntensity * 0.68);
 
-        float scatterBoost = 0.78 + uMistStrength * 0.52 + uRainIntensity * 0.32;
-        float alpha = entryFade * axialFade * edge * (mistMod + motes * 0.65) * uIntensity * 0.38 * scatterBoost;
-        gl_FragColor = vec4(uColor * (1.0 + motes * 0.6), clamp(alpha, 0.0, 0.62));
+        float scatterBoost = 0.70 + uMistStrength * 0.45 + uRainIntensity * 0.28;
+        float alpha = entryFade * axialFade * edge * (mistMod + motes * 0.52) * uIntensity * 0.19 * scatterBoost;
+        gl_FragColor = vec4(uColor * (0.95 + motes * 0.45), clamp(alpha, 0.0, 0.42));
       }
     `,
   });

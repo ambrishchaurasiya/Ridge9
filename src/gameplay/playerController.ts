@@ -26,7 +26,7 @@ const STAMINA_REGEN_DELAY = 0.65;
 const BASE_MOUSE_SENS = 0.0021;
 const MIN_PITCH = -Math.PI * 0.44;
 const MAX_PITCH = Math.PI * 0.42;
-const WORLD_EXPLORE_RADIUS = 460;
+const WORLD_EXPLORE_RADIUS = 545;
 
 // Tower footing piers at ground level so player cannot walk through concrete bases
 const TOWER_GROUND_PIERS: ColliderBox[] = [

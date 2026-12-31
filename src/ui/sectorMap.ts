@@ -1,24 +1,37 @@
-import { LANDMARKS, LAKE_CENTER, SECTOR_EXTENT } from '../world/constants';
-import { getRoadPoints } from '../world/terrain';
+import { SECTOR_EXTENT } from '../world/constants';
+import { STORY_NOTES } from '../world/storyNotes';
+
+export interface SectorMapLiveState {
+  playerX: number;
+  playerZ: number;
+  headingDeg: number;
+  sector: string;
+  jeepX?: number;
+  jeepZ?: number;
+  collectedNoteIds?: string[];
+  objectiveX?: number;
+  objectiveZ?: number;
+}
 
 export interface SectorMapController {
   isOpen: () => boolean;
   open: () => void;
   close: () => void;
   updateHeading: (headingDeg: number, sector: string) => void;
+  updateState: (state: SectorMapLiveState) => void;
   dispose: () => void;
 }
 
 /**
- * Clean top-down schematic valley map (M or E at desk map) showing:
- * - A1-D4 grid coordinates
- * - Lake contour & South logging road spline
- * - Key compass landmarks (Cabin, Radio Tower, Road Gate, West Cliff)
- * - Live rotating player look-direction cone from Ridge 9
+ * Full-screen Valheim-style Topographic Map (M or E at desk map):
+ * Displays the exact 1024x1024 procedural parchment chart shared with the cabin desk,
+ * overlaid with live player position + look-direction arrow, parked 4x4 jeep icon,
+ * collected story note pins, and active objective pulse.
  */
 export function createSectorMap(
   container: HTMLElement,
   onClose: () => void,
+  topoMapDataUrl = '',
 ): SectorMapController {
   const wrap = document.createElement('div');
   wrap.className = 'modal-overlay hidden';
@@ -27,121 +40,91 @@ export function createSectorMap(
   let openState = false;
 
   const card = document.createElement('div');
-  card.className = 'map-card';
+  card.className = 'map-card topo-map-card';
 
   const header = document.createElement('div');
   header.className = 'modal-header';
   header.innerHTML = `
     <div>
-      <div class="modal-kicker">RIDGE 9 • TOPOGRAPHIC SECTOR CHART</div>
-      <div class="modal-title">VALLEY SECTORS A1–D4</div>
+      <div class="modal-kicker">RIDGE 9 • FOREST SERVICE SURVEY CHART</div>
+      <div class="modal-title">BASIN TOPOGRAPHY &amp; SECTORS</div>
     </div>
   `;
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'modal-close-btn';
   closeBtn.textContent = 'ESC / M';
-  closeBtn.addEventListener('click', () => {
+  closeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
     close();
     onClose();
   });
   header.appendChild(closeBtn);
 
-  // Convert world XZ (-600..600) to SVG 0..400
+  // Convert world XZ (-SECTOR_EXTENT..SECTOR_EXTENT) to SVG 0..400
   const toSvg = (wx: number, wz: number): [number, number] => [
     ((wx + SECTOR_EXTENT) / (SECTOR_EXTENT * 2)) * 400,
     ((wz + SECTOR_EXTENT) / (SECTOR_EXTENT * 2)) * 400,
   ];
 
-  const [lakeX, lakeY] = toSvg(LAKE_CENTER.x, LAKE_CENTER.z);
-  const [cabX, cabY] = toSvg(LANDMARKS.cabin.x, LANDMARKS.cabin.z);
-  const [radX, radY] = toSvg(LANDMARKS.radioTower.x, LANDMARKS.radioTower.z);
-  const [clfX, clfY] = toSvg(LANDMARKS.cliffOverhang.x, LANDMARKS.cliffOverhang.z);
-  const [towX, towY] = toSvg(0, 0);
+  const mapFrame = document.createElement('div');
+  mapFrame.className = 'topo-map-frame';
 
-  const roadPts = getRoadPoints()
-    .map((p) => {
-      const [rx, ry] = toSvg(p.x, p.y);
-      return `${rx.toFixed(1)},${ry.toFixed(1)}`;
-    })
-    .join(' ');
+  const imgHtml = topoMapDataUrl
+    ? `<img src="${topoMapDataUrl}" alt="Ridge 9 Topographic Map" class="topo-map-img" draggable="false" />`
+    : '';
 
-  const gridLines: string[] = [];
-  for (let i = 1; i < 4; i++) {
-    const pos = i * 100;
-    gridLines.push(`<line x1="${pos}" y1="0" x2="${pos}" y2="400" stroke="rgba(250,241,224,0.18)" stroke-dasharray="4 4"/>`);
-    gridLines.push(`<line x1="0" y1="${pos}" x2="400" y2="${pos}" stroke="rgba(250,241,224,0.18)" stroke-dasharray="4 4"/>`);
-  }
-
-  const labels: string[] = [];
-  const rows = ['A', 'B', 'C', 'D'];
-  for (let r = 0; r < 4; r++) {
-    for (let c = 0; c < 4; c++) {
-      labels.push(
-        `<text x="${c * 100 + 8}" y="${r * 100 + 18}" fill="rgba(242,180,109,0.72)" font-family="IBM Plex Mono, monospace" font-size="11">${rows[r]}${c + 1}</text>`,
-      );
-    }
-  }
-
-  const svgWrap = document.createElement('div');
-  svgWrap.className = 'map-svg-wrap';
-  svgWrap.innerHTML = `
-    <svg viewBox="0 0 400 400" class="map-svg" aria-label="Ridge 9 Sector Map">
-      <rect width="400" height="400" rx="8" fill="#18211d" stroke="rgba(250,241,224,0.22)" />
-      <!-- Subtle elevation contour rings -->
-      <ellipse cx="200" cy="195" rx="182" ry="176" fill="none" stroke="rgba(165,188,150,0.12)" stroke-width="1.5"/>
-      <ellipse cx="200" cy="195" rx="145" ry="138" fill="none" stroke="rgba(165,188,150,0.14)" stroke-width="1.5"/>
-      <ellipse cx="200" cy="195" rx="105" ry="96" fill="none" stroke="rgba(165,188,150,0.12)" stroke-width="1.2"/>
-
-      <!-- Lake -->
-      <ellipse cx="${lakeX}" cy="${lakeY}" rx="77" ry="41" fill="rgba(68,125,152,0.52)" stroke="rgba(142,202,226,0.55)" stroke-width="1.5"/>
-      <text x="${lakeX}" y="${lakeY + 4}" text-anchor="middle" fill="rgba(205,232,245,0.7)" font-family="IBM Plex Mono, monospace" font-size="9">CENTRAL LAKE</text>
-
-      <!-- Winding South logging road -->
-      <polyline points="${roadPts}" fill="none" stroke="#c99562" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>
-
-      <!-- A1-D4 grid -->
-      ${gridLines.join('')}
-      ${labels.join('')}
-
-      <!-- Live player look-direction cone -->
-      <g id="map-look-cone" transform="translate(${towX}, ${towY}) rotate(0)">
-        <path d="M 0 0 L -24 -78 A 82 82 0 0 1 24 -78 Z" fill="rgba(242,180,109,0.22)" stroke="rgba(242,180,109,0.65)" stroke-width="1"/>
+  mapFrame.innerHTML = `
+    ${imgHtml}
+    <svg viewBox="0 0 400 400" class="topo-map-overlay-svg" aria-label="Live Map Markers">
+      <!-- Optional active objective pulse -->
+      <g id="map-obj-marker" style="display:none;">
+        <circle cx="0" cy="0" r="14" fill="rgba(232,75,58,0.18)" stroke="#e84b3a" stroke-width="1.8" class="map-obj-pulse" />
+        <circle cx="0" cy="0" r="4" fill="#ff6a54" stroke="#fff3e0" stroke-width="1" />
       </g>
 
-      <!-- Landmarks -->
-      <g>
-        <rect x="${cabX - 5}" y="${cabY - 4}" width="10" height="8" fill="#e6b87c" stroke="#18211d" stroke-width="1.2"/>
-        <text x="${cabX + 9}" y="${cabY + 3}" fill="#faf1e0" font-family="IBM Plex Mono, monospace" font-size="9">CABIN</text>
+      <!-- Collected Story Note wax pins -->
+      <g id="map-notes-layer"></g>
 
-        <circle cx="${radX}" cy="${radY}" r="5" fill="#e64a3b" stroke="#faf1e0" stroke-width="1.2"/>
-        <text x="${radX - 6}" y="${radY - 9}" text-anchor="middle" fill="#faf1e0" font-family="IBM Plex Mono, monospace" font-size="9">RADIO</text>
-
-        <polygon points="${clfX},${clfY - 6} ${clfX + 7},${clfY + 5} ${clfX - 7},${clfY + 5}" fill="#b3a190" stroke="#18211d" stroke-width="1"/>
-        <text x="${clfX}" y="${clfY + 17}" text-anchor="middle" fill="#faf1e0" font-family="IBM Plex Mono, monospace" font-size="9">CLIFF</text>
-
-        <!-- Ridge 9 central lookout -->
-        <circle cx="${towX}" cy="${towY}" r="6" fill="#f2b46d" stroke="#141816" stroke-width="2"/>
-        <text x="${towX}" y="${towY + 18}" text-anchor="middle" fill="#f2b46d" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600">RIDGE 9</text>
+      <!-- Parked Forestry 4x4 Jeep icon -->
+      <g id="map-jeep-marker" transform="translate(200, 200)">
+        <rect x="-5.5" y="-4" width="11" height="8" rx="1.8" fill="#5e7c4f" stroke="#1e1710" stroke-width="1.4"/>
+        <circle cx="-3" cy="4.2" r="1.4" fill="#1e1710"/>
+        <circle cx="3" cy="4.2" r="1.4" fill="#1e1710"/>
       </g>
 
-      <!-- Compass markings -->
-      <text x="200" y="14" text-anchor="middle" fill="#faf1e0" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">N</text>
-      <text x="200" y="394" text-anchor="middle" fill="rgba(250,241,224,0.65)" font-family="IBM Plex Mono, monospace" font-size="10">S</text>
-      <text x="12" y="204" fill="rgba(250,241,224,0.65)" font-family="IBM Plex Mono, monospace" font-size="10">W</text>
-      <text x="388" y="204" text-anchor="end" fill="rgba(250,241,224,0.65)" font-family="IBM Plex Mono, monospace" font-size="10">E</text>
+      <!-- Live player look-direction cone + directional arrow -->
+      <g id="map-player-marker" transform="translate(200, 200) rotate(0)">
+        <path d="M 0 0 L -22 -64 A 68 68 0 0 1 22 -64 Z" fill="rgba(242,180,109,0.28)" stroke="rgba(242,180,109,0.8)" stroke-width="1"/>
+        <polygon points="0,-11 6,7 0,3.5 -6,7" fill="#fff3dc" stroke="#5b2814" stroke-width="1.5"/>
+      </g>
     </svg>
+  `;
+
+  const legend = document.createElement('div');
+  legend.className = 'topo-map-legend';
+  legend.innerHTML = `
+    <span><i class="lg-dot lg-player"></i>YOU</span>
+    <span><i class="lg-dot lg-jeep"></i>4×4</span>
+    <span><i class="lg-dot lg-note"></i>NOTE</span>
+    <span><i class="lg-dot lg-obj"></i>ALERT</span>
   `;
 
   const footer = document.createElement('div');
   footer.className = 'map-footer';
-  footer.textContent = 'LOOKING: 000° • SECTOR A3';
+  footer.textContent = 'BEARING: 000° • SECTOR A3';
 
-  card.append(header, svgWrap, footer);
+  card.append(header, mapFrame, legend, footer);
+  card.addEventListener('click', (e) => e.stopPropagation());
   wrap.appendChild(card);
   container.appendChild(wrap);
 
-  const coneEl = svgWrap.querySelector('#map-look-cone') as SVGGElement | null;
+  const playerEl = mapFrame.querySelector('#map-player-marker') as SVGGElement | null;
+  const jeepEl = mapFrame.querySelector('#map-jeep-marker') as SVGGElement | null;
+  const notesLayer = mapFrame.querySelector('#map-notes-layer') as SVGGElement | null;
+  const objEl = mapFrame.querySelector('#map-obj-marker') as SVGGElement | null;
+
+  let lastNoteKey = '';
 
   const open = () => {
     openState = true;
@@ -153,16 +136,52 @@ export function createSectorMap(
     wrap.classList.add('hidden');
   };
 
+  const updateState = (st: SectorMapLiveState) => {
+    const [px, py] = toSvg(st.playerX, st.playerZ);
+    if (playerEl) {
+      playerEl.setAttribute('transform', `translate(${px.toFixed(1)}, ${py.toFixed(1)}) rotate(${st.headingDeg.toFixed(1)})`);
+    }
+    if (jeepEl && st.jeepX !== undefined && st.jeepZ !== undefined) {
+      const [jx, jy] = toSvg(st.jeepX, st.jeepZ);
+      jeepEl.setAttribute('transform', `translate(${jx.toFixed(1)}, ${jy.toFixed(1)})`);
+    }
+    if (objEl) {
+      if (st.objectiveX !== undefined && st.objectiveZ !== undefined) {
+        const [ox, oy] = toSvg(st.objectiveX, st.objectiveZ);
+        objEl.style.display = 'inline';
+        objEl.setAttribute('transform', `translate(${ox.toFixed(1)}, ${oy.toFixed(1)})`);
+      } else {
+        objEl.style.display = 'none';
+      }
+    }
+    if (notesLayer && st.collectedNoteIds) {
+      const key = st.collectedNoteIds.join(',');
+      if (key !== lastNoteKey) {
+        lastNoteKey = key;
+        const collected = new Set(st.collectedNoteIds);
+        notesLayer.innerHTML = STORY_NOTES.filter((n) => collected.has(n.id))
+          .map((n) => {
+            const [nx, ny] = toSvg(n.position.x, n.position.z);
+            return `<g transform="translate(${nx.toFixed(1)}, ${ny.toFixed(1)})">
+              <circle r="5" fill="#9c2c1f" stroke="#f7e6c4" stroke-width="1.3"/>
+              <text y="2.5" text-anchor="middle" fill="#fff2d6" font-size="6.5" font-family="Georgia, serif">!</text>
+            </g>`;
+          })
+          .join('');
+      }
+    }
+    const degPadded = String(Math.round(st.headingDeg) % 360).padStart(3, '0');
+    footer.textContent = `BEARING: ${degPadded}° • SECTOR ${st.sector}`;
+  };
+
   return {
     isOpen: () => openState,
     open,
     close,
     updateHeading(headingDeg: number, sector: string) {
-      if (coneEl) {
-        coneEl.setAttribute('transform', `translate(${towX}, ${towY}) rotate(${headingDeg.toFixed(1)})`);
-      }
-      footer.textContent = `LOOKING: ${String(Math.round(headingDeg) % 360).padStart(3, '0')}° • SECTOR ${sector}`;
+      updateState({ playerX: 0, playerZ: 0, headingDeg, sector });
     },
+    updateState,
     dispose() {
       wrap.remove();
     },

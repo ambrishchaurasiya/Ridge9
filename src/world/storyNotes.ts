@@ -25,7 +25,7 @@ export const STORY_NOTES: readonly StoryNoteDef[] = [
       'Stove flue cleaned. Spare lamp oil stacked. Radio check clear.\n\n' +
       '— Scratched in red pencil along the margin:\n' +
       '"If you see lights under the lake, DO NOT answer the door. Ignore the second tower. Keep the stove lit."',
-    position: new THREE.Vector3(TOWER_POS.x + 0.52, TOWER_DECK_Y + 0.90, TOWER_POS.z - 1.72),
+    position: new THREE.Vector3(TOWER_POS.x + 0.46, TOWER_DECK_Y + 0.826, TOWER_POS.z - 1.76),
   },
   {
     id: 'note_genshed',
@@ -138,13 +138,19 @@ export function createStoryNotesWorld(): StoryNotesBundle {
     const root = new THREE.Group();
     root.position.copy(def.position);
 
-    const sheet = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.42), paperMat);
+    const sheet = new THREE.Mesh(
+      def.id === 'note_desk' ? new THREE.PlaneGeometry(0.21, 0.27) : new THREE.PlaneGeometry(0.32, 0.42),
+      paperMat,
+    );
     sheet.rotation.x = def.id === 'note_desk' ? -Math.PI / 2 : -0.35;
-    sheet.rotation.z = def.id === 'note_desk' ? 0.24 : 0.08;
+    sheet.rotation.z = def.id === 'note_desk' ? 0.16 : 0.08;
     root.add(sheet);
 
-    const glint = new THREE.Mesh(new THREE.OctahedronGeometry(0.065, 0), glintMat);
-    glint.position.y = def.id === 'note_desk' ? 0.14 : 0.28;
+    const glint = new THREE.Mesh(
+      new THREE.OctahedronGeometry(def.id === 'note_desk' ? 0.028 : 0.052, 0),
+      glintMat,
+    );
+    glint.position.y = def.id === 'note_desk' ? 0.10 : 0.28;
     root.add(glint);
 
     group.add(root);

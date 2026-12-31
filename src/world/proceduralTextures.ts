@@ -25,6 +25,7 @@ export interface ProceduralTextureLibrary {
   pilingWetMap: THREE.CanvasTexture;
   foundationContactMap: THREE.CanvasTexture;
   radioFaceMap: THREE.CanvasTexture;
+  applyAnisotropy: (level: number, maxGpuAnisotropy: number) => void;
   dispose: () => void;
 }
 
@@ -854,6 +855,33 @@ export function createProceduralTextureLibrary(): ProceduralTextureLibrary {
     pilingWetMap,
     foundationContactMap,
     radioFaceMap,
+    applyAnisotropy(level: number, maxGpuAnisotropy: number) {
+      const clamped = level <= 0 ? 1 : Math.max(1, Math.min(level, maxGpuAnisotropy));
+      const allTex: THREE.Texture[] = [
+        deckWood.map, deckWood.roughnessMap, deckWood.normalMap,
+        cabinFloorWood.map, cabinFloorWood.roughnessMap, cabinFloorWood.normalMap,
+        sidingWood.map, sidingWood.roughnessMap, sidingWood.normalMap,
+        shingleRoof.map, shingleRoof.roughnessMap, shingleRoof.normalMap,
+        bark.map, bark.roughnessMap, bark.normalMap,
+        galvanizedMetal.map, galvanizedMetal.roughnessMap, galvanizedMetal.normalMap,
+        darkRubber.map, darkRubber.roughnessMap, darkRubber.normalMap,
+        weatheredConcrete.map, weatheredConcrete.roughnessMap, weatheredConcrete.normalMap,
+        rockDetail.map, rockDetail.roughnessMap, rockDetail.normalMap,
+        groundMicro,
+        pineFrondMap,
+        fernTuftMap,
+        grassTuftMap,
+        pilingWetMap,
+        foundationContactMap,
+        radioFaceMap,
+      ];
+      for (const tex of allTex) {
+        if (tex.anisotropy !== clamped) {
+          tex.anisotropy = clamped;
+          tex.needsUpdate = true;
+        }
+      }
+    },
     dispose() {
       deckWood.dispose();
       cabinFloorWood.dispose();

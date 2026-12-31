@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createProceduralFlameMaterial } from '../shaders/flameShader';
 import { COMPOUND_LAYOUT, type SpatialColliderGrid } from './colliders';
 import { LANDMARKS } from './constants';
 import { getTerrainHeight, getTrailPoints, type TrailId } from './terrain';
@@ -208,12 +209,20 @@ export function createTrailMarkersAndSurvivalProps(
   bBowl.position.y = 0.72;
   bBowl.castShadow = true;
   brazierGroup.add(bBowl);
-  const bFlameMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.98, 0.24) });
-  const bFlame = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.56, 7), bFlameMat);
-  bFlame.position.y = 1.06;
-  brazierGroup.add(bFlame);
-  const bLight = new THREE.PointLight(0xff8e36, 4.8, 11.5, 1.8);
-  bLight.position.set(0, 1.25, 0);
+  const brazierFlameMat = createProceduralFlameMaterial();
+  brazierFlameMat.uniforms.uIntensity.value = 0.88;
+  const brazierFlameGroup = new THREE.Group();
+  brazierFlameGroup.position.set(0, 0.80, 0);
+  const bfGeo = new THREE.PlaneGeometry(0.56, 0.72);
+  bfGeo.translate(0, 0.36, 0);
+  for (let i = 0; i < 3; i++) {
+    const bf = new THREE.Mesh(bfGeo, brazierFlameMat);
+    bf.rotation.y = (i / 3) * Math.PI;
+    brazierFlameGroup.add(bf);
+  }
+  brazierGroup.add(brazierFlameGroup);
+  const bLight = new THREE.PointLight(0xff8c38, 2.8, 10.5, 2.0);
+  bLight.position.set(0, 1.20, 0);
   brazierGroup.add(bLight);
   colliderGrid?.addCircle(brazierX, brazierZ, 0.55);
   group.add(brazierGroup);
@@ -306,10 +315,11 @@ export function createTrailMarkersAndSurvivalProps(
       fuelLow = low;
     },
     update(elapsedTime) {
-      // Gentle brazier flame flicker
-      const flick = 0.88 + Math.sin(elapsedTime * 11.4) * 0.12 + Math.cos(elapsedTime * 19.7) * 0.08;
-      bFlame.scale.set(0.95 + (flick - 0.9) * 0.35, flick, 0.95 + (flick - 0.9) * 0.35);
-      bLight.intensity = 4.4 * flick;
+      // Gentle procedural teardrop brazier flame flicker
+      const flick = 0.90 + Math.sin(elapsedTime * 11.4) * 0.08 + Math.cos(elapsedTime * 19.7) * 0.05;
+      brazierFlameMat.uniforms.uTime.value = elapsedTime;
+      brazierFlameMat.uniforms.uDraft.value = 0.35;
+      bLight.intensity = 2.8 * flick;
 
       // Radio field-fault reset LED pulses red/amber when active
       if (faultActive) {

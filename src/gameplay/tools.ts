@@ -27,37 +27,47 @@ export class LookoutTools {
   private searchlightIntensity = 0;
   private thermalBlend = 0;
 
-  private readonly spotLight: THREE.SpotLight;
+  private readonly spotLight: THREE.SpotLight; // Crisp warm-white focused inner hotspot
+  private readonly spillLight: THREE.SpotLight; // Wider soft cool-tinted outer spill cone
   private readonly spotTarget: THREE.Object3D;
   private readonly coneMesh: THREE.Mesh;
   private readonly coneMat: THREE.ShaderMaterial;
   private readonly coneGeo: THREE.CylinderGeometry;
 
   private readonly tmpDir = new THREE.Vector3();
+  private readonly beamAimDir = new THREE.Vector3(0, 0, -1); // Inertial lag behind quick camera turns
   private readonly tmpOrigin = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpRayOrigin = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly coneAxis = new THREE.Vector3(0, -1, 0);
-  private readonly coneLen = 140;
+  private readonly coneLen = 128;
   private readonly raycaster = new THREE.Raycaster();
-  private currentBeamDist = 140;
+  private currentBeamDist = 128;
 
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.camera = camera;
 
-    this.spotLight = new THREE.SpotLight(0xfff0ce, 0, 260, Math.PI * 0.13, 0.52, 0.75);
+    // Inner focused warm hotspot — physical decay=2 + capped near intensity prevents wall whiteout glare!
+    this.spotLight = new THREE.SpotLight(0xfff1d4, 0, 130, Math.PI * 0.105, 0.44, 2.0);
     this.spotLight.castShadow = false;
     this.spotLight.shadow.mapSize.set(512, 512);
     this.spotLight.shadow.camera.near = 0.6;
-    this.spotLight.shadow.camera.far = 160;
+    this.spotLight.shadow.camera.far = 130;
     this.spotLight.shadow.bias = -0.0008;
     this.spotLight.shadow.normalBias = 0.04;
-    this.spotTarget = new THREE.Object3D();
-    scene.add(this.spotLight, this.spotTarget);
-    this.spotLight.target = this.spotTarget;
 
-    this.coneGeo = new THREE.CylinderGeometry(0.18, 22.0, this.coneLen, 28, 1, true);
+    // Wider soft cool-tinted spill cone illuminating peripheral pines & trail shoulders naturally
+    this.spillLight = new THREE.SpotLight(0xd7e8ff, 0, 95, Math.PI * 0.25, 0.88, 2.0);
+    this.spillLight.castShadow = false;
+
+    this.spotTarget = new THREE.Object3D();
+    scene.add(this.spotLight, this.spillLight, this.spotTarget);
+    this.spotLight.target = this.spotTarget;
+    this.spillLight.target = this.spotTarget;
+
+    this.coneGeo = new THREE.CylinderGeometry(0.14, 16.5, this.coneLen, 26, 1, true);
     this.coneGeo.translate(0, -this.coneLen * 0.5, 0);
     this.coneMat = createSearchlightConeMaterial();
     this.coneMesh = new THREE.Mesh(this.coneGeo, this.coneMat);
@@ -122,6 +132,7 @@ export class LookoutTools {
     this.camera.fov = DEFAULT_FOV;
     this.camera.updateProjectionMatrix();
     this.spotLight.intensity = 0;
+    this.spillLight.intensity = 0;
     this.coneMesh.visible = false;
   }
 
@@ -176,18 +187,26 @@ export class LookoutTools {
 
     this.camera.getWorldDirection(this.tmpDir);
 
-    this.tmpRight.set(-this.tmpDir.z, 0, this.tmpDir.x);
+    // Tactile handheld inertial lag + gentle breathing sway (only noticeable outside binoculars)
+    const lagAlpha = clampedDt > 0 ? 1 - Math.exp(-13.5 * clampedDt) : 1;
+    this.beamAimDir.lerp(this.tmpDir, lagAlpha).normalize();
+    const breathScale = zoomHeld ? 0.002 : 0.009;
+    this.tmpRight.set(-this.beamAimDir.z, 0, this.beamAimDir.x);
     if (this.tmpRight.lengthSq() > 0.0001) {
       this.tmpRight.normalize();
     } else {
       this.tmpRight.set(1, 0, 0);
     }
+    const aimedWithSway = this.tmpDir.copy(this.beamAimDir)
+      .addScaledVector(this.tmpRight, Math.sin(elapsedTime * 1.15) * breathScale * 0.7)
+      .addScaledVector(this.tmpUp, Math.cos(elapsedTime * 0.82) * breathScale)
+      .normalize();
 
     // Raycast forward against solid walls/roof/furniture/terrain so searchlight NEVER pierces walls
     let hitDist = this.coneLen;
     if (this.searchlightIntensity > 0.01 && occluders.length > 0) {
-      this.tmpRayOrigin.copy(this.camera.position).addScaledVector(this.tmpDir, 0.18);
-      this.raycaster.set(this.tmpRayOrigin, this.tmpDir);
+      this.tmpRayOrigin.copy(this.camera.position).addScaledVector(aimedWithSway, 0.18);
+      this.raycaster.set(this.tmpRayOrigin, aimedWithSway);
       this.raycaster.near = 0.05;
       this.raycaster.far = this.coneLen + 0.5;
       const hits = this.raycaster.intersectObjects(occluders, false);
@@ -196,35 +215,41 @@ export class LookoutTools {
       }
     }
 
-    // Keep beam & SpotLight safely on the viewer's side of any close wall
-    const forwardOffset = Math.min(0.62, Math.max(0.08, hitDist - 0.35));
-    const rightOffset = hitDist < 1.2 ? 0.06 : 0.22;
+    // Keep beam & SpotLights safely on the viewer's side of any close wall
+    const forwardOffset = Math.min(0.55, Math.max(0.08, hitDist - 0.35));
+    const rightOffset = hitDist < 1.4 ? 0.05 : 0.22;
     this.tmpOrigin
       .copy(this.camera.position)
-      .addScaledVector(this.tmpDir, forwardOffset)
+      .addScaledVector(aimedWithSway, forwardOffset)
       .addScaledVector(this.tmpRight, rightOffset);
-    this.tmpOrigin.y -= 0.08;
+    this.tmpOrigin.y -= 0.10;
 
     const maxConeReach = Math.max(0.4, Math.min(this.coneLen, hitDist - forwardOffset));
     this.currentBeamDist += (maxConeReach - this.currentBeamDist) * (1 - Math.exp(-26 * clampedDt));
 
     this.spotLight.position.copy(this.tmpOrigin);
-    this.spotTarget.position.copy(this.tmpOrigin).addScaledVector(this.tmpDir, Math.min(90, Math.max(2, this.currentBeamDist + 2)));
-    // When beam terminates cleanly against a solid wall, clamp light distance tightly so zero bleed hits behind the wall
-    this.spotLight.distance = hitDist < this.coneLen - 2 ? Math.max(1.2, hitDist + 0.6) : 260;
-    this.spotLight.intensity = this.searchlightIntensity * (58 + rainIntensity * 14);
+    this.spillLight.position.copy(this.tmpOrigin);
+    this.spotTarget.position.copy(this.tmpOrigin).addScaledVector(aimedWithSway, Math.min(95, Math.max(2, this.currentBeamDist + 2)));
+
+    // Anti-glare close-range scaling: smooth warm glow on 2m wall, strong reach across 90-130m valley!
+    const closeScale = Math.min(1.0, Math.max(0.09, Math.pow(Math.min(hitDist, 14) / 14, 1.35)));
+    const reachClamp = hitDist < this.coneLen - 2 ? Math.max(1.4, hitDist + 0.65) : 130;
+    this.spotLight.distance = reachClamp;
+    this.spillLight.distance = Math.min(reachClamp, 92);
+    this.spotLight.intensity = this.searchlightIntensity * (220 + rainIntensity * 35) * closeScale;
+    this.spillLight.intensity = this.searchlightIntensity * (76 + rainIntensity * 14) * closeScale;
 
     this.coneMat.uniforms.uTime.value = elapsedTime;
-    this.coneMat.uniforms.uIntensity.value = this.searchlightIntensity;
+    this.coneMat.uniforms.uIntensity.value = this.searchlightIntensity * (0.42 + 0.58 * closeScale);
     this.coneMat.uniforms.uRainIntensity.value = rainIntensity;
     this.coneMat.uniforms.uMistStrength.value = mistStrength;
     this.coneMesh.visible = this.searchlightIntensity > 0.01 && maxConeReach > 0.45;
     if (this.coneMesh.visible) {
       this.coneMesh.position.copy(this.tmpOrigin);
-      this.tmpQuat.setFromUnitVectors(this.coneAxis, this.tmpDir);
+      this.tmpQuat.setFromUnitVectors(this.coneAxis, aimedWithSway);
       this.coneMesh.quaternion.copy(this.tmpQuat);
       const scaleY = Math.max(0.005, Math.min(1, this.currentBeamDist / this.coneLen));
-      const scaleXZ = 0.28 + 0.72 * scaleY;
+      const scaleXZ = 0.24 + 0.76 * scaleY;
       this.coneMesh.scale.set(scaleXZ, scaleY, scaleXZ);
     }
 
@@ -238,7 +263,7 @@ export class LookoutTools {
       thermalActive: this.thermalOn,
       battery: this.battery,
       beamOrigin: this.tmpOrigin,
-      beamDir: this.tmpDir,
+      beamDir: aimedWithSway,
     };
   }
 
@@ -246,6 +271,7 @@ export class LookoutTools {
     this.coneGeo.dispose();
     this.coneMat.dispose();
     this.spotLight.removeFromParent();
+    this.spillLight.removeFromParent();
     this.spotTarget.removeFromParent();
     this.coneMesh.removeFromParent();
   }

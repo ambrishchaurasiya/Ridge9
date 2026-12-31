@@ -32,6 +32,8 @@ export function createGameOverlays(
     onNextShift: () => void;
     onReturnMenu: () => void;
     onQuitDesktop?: () => void;
+    onUiHover?: () => void;
+    onUiClick?: () => void;
   },
 ): GameOverlaysController {
   const showQuit = Boolean(window.ridge9Desktop?.isElectron && callbacks.onQuitDesktop);
@@ -47,7 +49,7 @@ export function createGameOverlays(
       <div class="pause-controls-list">
         <span>WASD</span> Move &nbsp;·&nbsp; <span>SHIFT</span> Sprint &nbsp;·&nbsp; <span>C</span> Crouch &nbsp;·&nbsp; <span>SPACE</span> Jump<br/>
         <span>RMB</span> Binoculars &nbsp;·&nbsp; <span>T</span> Thermal &nbsp;·&nbsp; <span>F</span> Searchlight<br/>
-        <span>R</span> Radio &nbsp;·&nbsp; <span>M</span> Sector Map &nbsp;·&nbsp; <span>E</span> Interact
+        <span>R</span> Radio &nbsp;·&nbsp; <span>M</span> Topo Map &nbsp;·&nbsp; <span>E</span> Interact
       </div>
       <div class="status-btn-stack">
         <button type="button" class="entry-btn" id="pause-resume-btn">Resume</button>
@@ -72,30 +74,22 @@ export function createGameOverlays(
 
   container.append(pauseWrap, summaryWrap, failWrap);
 
-  pauseWrap.querySelector('#pause-resume-btn')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    callbacks.onResume();
-  });
-  pauseWrap.querySelector('#pause-save-btn')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    callbacks.onSaveGame();
-  });
-  pauseWrap.querySelector('#pause-settings-btn')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    callbacks.onOpenSettings();
-  });
-  pauseWrap.querySelector('#pause-restart-btn')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    callbacks.onRestart();
-  });
-  pauseWrap.querySelector('#pause-menu-btn')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    callbacks.onReturnMenu();
-  });
-  pauseWrap.querySelector('#pause-quit-btn')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    callbacks.onQuitDesktop?.();
-  });
+  const wirePauseBtn = (sel: string, fn: () => void) => {
+    const el = pauseWrap.querySelector(sel);
+    if (!el) return;
+    el.addEventListener('mouseenter', () => callbacks.onUiHover?.());
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      callbacks.onUiClick?.();
+      fn();
+    });
+  };
+  wirePauseBtn('#pause-resume-btn', callbacks.onResume);
+  wirePauseBtn('#pause-save-btn', callbacks.onSaveGame);
+  wirePauseBtn('#pause-settings-btn', callbacks.onOpenSettings);
+  wirePauseBtn('#pause-restart-btn', callbacks.onRestart);
+  wirePauseBtn('#pause-menu-btn', callbacks.onReturnMenu);
+  wirePauseBtn('#pause-quit-btn', () => callbacks.onQuitDesktop?.());
 
   let pauseOpen = false;
   let endOpen = false;
