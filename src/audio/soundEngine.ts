@@ -918,6 +918,69 @@ export class SoundEngine {
     });
   }
 
+  public playFuelPour(): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    // Rhythmic liquid glug bursts + filtered pour noise
+    for (let i = 0; i < 6; i++) {
+      const t = now + i * 0.14;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(340 + i * 48, t);
+      bp.Q.value = 3.2;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.sfxGain);
+      src.start(t);
+      src.stop(t + 0.14);
+    }
+    this.playToggleClick(true);
+  }
+
+  public playNotePickup(): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(2200, now);
+    hp.frequency.exponentialRampToValueAtTime(3600, now + 0.18);
+    hp.Q.value = 1.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.085, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.24);
+  }
+
+  public playResetSwitch(): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.11);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.15);
+    this.playRadioReply(true);
+  }
+
   public dispose(): void {
     this.pendingThunders = [];
     this.customBuffers.clear();

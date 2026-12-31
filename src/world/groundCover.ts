@@ -6,10 +6,9 @@ import {
   createWorldHeightMaskTexture,
   getCompoundTrailFactor,
   getLakeNormalizedDistance,
-  getRoadDistance,
   getTerrainHeight,
   getTerrainNormal,
-  ROAD_HALF_WIDTH,
+  queryTrailNetwork,
 } from './terrain';
 import { COMPOUND_LAYOUT } from './colliders';
 
@@ -334,7 +333,8 @@ export function createGroundCover(): GroundCoverBundle {
     if (Math.hypot(x - COMPOUND_LAYOUT.campfire.x, z - COMPOUND_LAYOUT.campfire.z) < 3.0) return true;
     if (Math.hypot(x - COMPOUND_LAYOUT.jeepBay.x, z - COMPOUND_LAYOUT.jeepBay.z) < 4.2) return true;
     if (getCompoundTrailFactor(x, z) > 0.35) return true;
-    if (getRoadDistance(x, z) < ROAD_HALF_WIDTH + 1.2 && z > 48) return true;
+    const tq = queryTrailNetwork(x, z);
+    if (tq.trailId && tq.distance < tq.halfWidth + 1.2) return true;
     if (getLakeNormalizedDistance(x, z) < 1.05) return true;
     return false;
   };

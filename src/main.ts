@@ -28,10 +28,12 @@ import {
   saveEndlessRecord,
   type ShiftId,
 } from './gameplay/shiftClock';
+import { SurvivalSystem, type SurvivalState } from './gameplay/survival';
 import { DEFAULT_FOV, LookoutTools } from './gameplay/tools';
 import { createGameOverlays } from './ui/gameOverlays';
 import { createHud, type ObjectiveItem, type TutorialKeyHint } from './ui/hud';
 import { createMainMenu } from './ui/mainMenu';
+import { createNoteOverlay } from './ui/noteOverlay';
 import { createRadioOverlay } from './ui/radioOverlay';
 import { createSectorMap } from './ui/sectorMap';
 import { createSettingsOverlay } from './ui/settingsOverlay';
@@ -43,14 +45,16 @@ import { createLake } from './world/lake';
 import { createLandmarks } from './world/landmarks';
 import { createProceduralTextureLibrary } from './world/proceduralTextures';
 import { createSkyDome } from './world/sky';
+import { STORY_NOTES, createStoryNotesWorld, getDispatchIntroForShift, type StoryNoteDef } from './world/storyNotes';
 import { createTerrainMesh, getTerrainHeight } from './world/terrain';
 import { createLookoutTower, type CabinInteractableId } from './world/tower';
+import { createTrailMarkersAndSurvivalProps } from './world/trailMarkers';
 import { createForestAndRocks } from './world/trees';
 import { createForestryJeep, type VehicleState } from './world/vehicle';
 import { createWeatherSystem } from './world/weather';
 
 type GamePhase = 'menu' | 'playing' | 'paused' | 'summary' | 'failed';
-type WorldInteractableId = CabinInteractableId | 'jeep';
+type WorldInteractableId = CabinInteractableId | 'jeep' | 'note' | 'jerry_can' | 'generator_refuel' | 'radio_reset';
 
 export interface Ridge9DebugHandle {
   setPose: (x: number, z: number, headingDeg: number, pitchDeg: number) => void;
@@ -71,6 +75,14 @@ export interface Ridge9DebugHandle {
   jumpToClock: (minutes: number) => void;
   openOverlay: (type: 'radio' | 'map' | 'pause' | 'none') => void;
   triggerFail: (reason?: string) => void;
+  triggerTrueEnding: () => void;
+  triggerReplacedEnding: () => void;
+  setWarmth: (val: number) => void;
+  setFuel: (val: number) => void;
+  giveFuelCan: () => void;
+  collectNote: (id: string) => void;
+  openNote: (id: string) => void;
+  getSurvivalState: () => SurvivalState & { notesFound: number; collectedNotes: string[] };
   setJeepPose: (x: number, z: number, headingRad: number, headlightsOn?: boolean) => void;
   enterJeep: (enter: boolean) => void;
   setJeepCam: (mode: 'cab' | 'chase') => void;
@@ -181,12 +193,49 @@ function bootstrap(): void {
   const compound = createGroundCompound(textures, colliderGrid);
   scene.add(compound.group);
 
+  const trailWorld = createTrailMarkersAndSurvivalProps(colliderGrid);
+  scene.add(trailWorld.group);
+
+  const storyNotes = createStoryNotesWorld();
+  scene.add(storyNotes.group);
+
   const groundCover = createGroundCover();
   scene.add(groundCover.group);
 
   const jeep = createForestryJeep();
   scene.add(jeep.group);
   colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
+
+  const survival = new SurvivalSystem();
+  try {
+    const savedNotes = JSON.parse(window.localStorage.getItem('ridge9_notes_v1') || '[]') as string[];
+    if (Array.isArray(savedNotes)) {
+      savedNotes.forEach((id) => survival.collectedNotes.add(id));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  storyNotes.setCollected(survival.collectedNotes);
+
+  const persistCollectedNotes = () => {
+    try {
+      window.localStorage.setItem('ridge9_notes_v1', JSON.stringify(Array.from(survival.collectedNotes)));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  let lastSurvival: SurvivalState = {
+    warmth: 100,
+    generatorFuel: 100,
+    hasFuelCan: false,
+    warmingActive: false,
+    frostIntensity: 0,
+    shiverOffset: 0,
+    fuelActiveOnShift: false,
+    fuelDepletedJustNow: false,
+  };
+  let fuelWarningShown = false;
 
   const towerRoofShelter: ShelterBox = {
     minX: TOWER_POS.x - 4.1,
@@ -334,6 +383,7 @@ function bootstrap(): void {
   const closeActiveModalsAndLock = () => {
     radioOverlay.close();
     sectorMap.close();
+    noteOverlay.close();
     gameOverlays.hidePause();
     if (gamePhase === 'paused') {
       gamePhase = 'playing';
@@ -345,6 +395,23 @@ function bootstrap(): void {
   const sectorMap = createSectorMap(uiRoot, () => {
     if (gamePhase === 'playing') input.requestPointerLock();
   });
+
+  const noteOverlay = createNoteOverlay(uiRoot, () => {
+    if (gamePhase === 'playing') input.requestPointerLock();
+  });
+
+  const openStoryNote = (note: StoryNoteDef) => {
+    if (!survival.collectedNotes.has(note.id)) {
+      survival.collectedNotes.add(note.id);
+      persistCollectedNotes();
+      storyNotes.setCollected(survival.collectedNotes);
+    }
+    radioOverlay.close();
+    sectorMap.close();
+    input.exitPointerLock();
+    sound.playNotePickup();
+    noteOverlay.open(note, survival.collectedNotes.size, STORY_NOTES.length);
+  };
 
   const makeCurrentCtx = () => {
     const dir = new THREE.Vector3();
@@ -448,6 +515,14 @@ function bootstrap(): void {
         headlightsOn: js.headlightsOn,
         inVehicle,
       },
+      survival: {
+        warmth: survival.warmth,
+        generatorFuel: survival.generatorFuel,
+        hasFuelCan: survival.hasFuelCan,
+        usedFuelCans: Array.from(survival.usedFuelCans),
+        collectedNotes: Array.from(survival.collectedNotes),
+        storyFlags: { ...survival.storyFlags },
+      },
       powerOnline,
       surgeGreen,
       doorOpen: tower.isDoorOpen(),
@@ -465,6 +540,10 @@ function bootstrap(): void {
     }
     const def = shiftClock.start(shiftId);
     anomalyManager.reset(shiftId === 'tutorial' ? 6 : 12);
+    survival.reset(shiftId);
+    fuelWarningShown = false;
+    trailWorld.fuelCans.forEach((c) => trailWorld.setFuelCanCollected(c.id, false));
+    storyNotes.setCollected(survival.collectedNotes);
     tools.reset();
     debugZoomOverride = null;
     input.state.zoomHeld = false;
@@ -502,6 +581,7 @@ function bootstrap(): void {
     menu.setVisible(false);
     radioOverlay.close();
     sectorMap.close();
+    noteOverlay.close();
     gameOverlays.hidePause();
     gameOverlays.hideEndScreens();
 
@@ -525,6 +605,20 @@ function bootstrap(): void {
     anomalyManager.missed = save.missed;
     anomalyManager.falseAlarms = save.falseAlarms;
     anomalyManager.trust = save.trust;
+
+    survival.reset(save.shiftId);
+    fuelWarningShown = false;
+    if (save.survival) {
+      survival.warmth = save.survival.warmth;
+      survival.generatorFuel = save.survival.generatorFuel;
+      survival.hasFuelCan = save.survival.hasFuelCan;
+      survival.usedFuelCans = new Set(save.survival.usedFuelCans ?? []);
+      survival.collectedNotes = new Set(save.survival.collectedNotes ?? []);
+      survival.storyFlags = { ...(save.survival.storyFlags ?? {}) };
+      persistCollectedNotes();
+    }
+    trailWorld.fuelCans.forEach((c) => trailWorld.setFuelCanCollected(c.id, survival.usedFuelCans.has(c.id)));
+    storyNotes.setCollected(survival.collectedNotes);
 
     tools.reset();
     tools.battery = save.battery;
@@ -572,6 +666,7 @@ function bootstrap(): void {
     menu.setVisible(false);
     radioOverlay.close();
     sectorMap.close();
+    noteOverlay.close();
     gameOverlays.hidePause();
     gameOverlays.hideEndScreens();
 
@@ -580,7 +675,7 @@ function bootstrap(): void {
     hud.showToast('Shift Restored', 2200);
   };
 
-  const triggerFail = (reason: string) => {
+  const triggerFail = (reason: string, replaced = false) => {
     if (gamePhase === 'failed') return;
     gamePhase = 'failed';
     sound.setPaused(false);
@@ -589,16 +684,23 @@ function bootstrap(): void {
     input.exitPointerLock();
     radioOverlay.close();
     sectorMap.close();
+    noteOverlay.close();
     tools.setThermal(false);
 
     if (shiftClock.currentShift.isEndless) {
       saveEndlessRecord(shiftClock.elapsedSeconds, anomalyManager.correct);
     }
 
+    const isReplaced = replaced || /anomal|stalk|tower/i.test(reason);
+    const replacedEntry = isReplaced
+      ? `"Stove flue cleaned. Spare lamp oil stacked. ${shiftClock.currentShift.title} complete. If you see lights under the lake, tell Dispatch everything is fine." — Ranger #9 (Handwriting matches yours.)`
+      : undefined;
+
     gameOverlays.showFail(
       reason,
       anomalyManager.correct,
       formatDuration(shiftClock.elapsedSeconds),
+      replacedEntry,
     );
   };
 
@@ -610,12 +712,20 @@ function bootstrap(): void {
     input.exitPointerLock();
     radioOverlay.close();
     sectorMap.close();
+    noteOverlay.close();
     tools.setThermal(false);
     selectMood(4, false); // Fade gently to Misty Dawn relief!
     sound.playDawnChord();
 
     const curIdx = SHIFT_ORDER.indexOf(shiftClock.currentShift.id);
     const hasNext = curIdx >= 0 && curIdx < SHIFT_ORDER.length - 1;
+    const notesFound = survival.collectedNotes.size;
+    const isTrueEnding = notesFound >= STORY_NOTES.length;
+    const dawnSubtitle =
+      shiftClock.currentShift.id === 'night3' || isTrueEnding
+        ? "Road's clear, Ridge 9. Drive down. Don't look in your rearview mirror."
+        : 'Relief crew en route. Good watch, Ridge 9.';
+
     gameOverlays.showSummary({
       shiftTitle: shiftClock.currentShift.title,
       correct: anomalyManager.correct,
@@ -623,6 +733,10 @@ function bootstrap(): void {
       falseAlarms: anomalyManager.falseAlarms,
       grade: anomalyManager.getGrade(),
       hasNextShift: hasNext,
+      notesFound,
+      totalNotes: STORY_NOTES.length,
+      isTrueEnding,
+      dawnSubtitle,
     });
   };
 
@@ -646,6 +760,7 @@ function bootstrap(): void {
     tower.setDoorOpen(true);
     radioOverlay.close();
     sectorMap.close();
+    noteOverlay.close();
     gameOverlays.hidePause();
     gameOverlays.hideEndScreens();
     selectMood(1, false);
@@ -763,19 +878,60 @@ function bootstrap(): void {
     };
   };
 
+  const hasActiveBeaconFault = () => anomalyManager.activeEvents.some((e) => e.def.id === 'beacon_fault');
+
   const getCombinedInteractTarget = (
     pos: THREE.Vector3,
     dir: THREE.Vector3,
-  ): { id: WorldInteractableId; label: string } | null => {
-    if (inVehicle) return null;
+  ): { id: WorldInteractableId; label: string; extraId?: string; noteDef?: StoryNoteDef } | null => {
+    if (inVehicle || noteOverlay.isOpen()) return null;
+
+    // 1. Arthur Vance torn logbook notes
+    const note = storyNotes.getNearestPrompt(pos, dir);
+    if (note) {
+      return { id: 'note', label: `[E] Read Note — ${note.location}`, noteDef: note };
+    }
+
+    // 2. Tower interior props (radio, map, door, breaker, charger)
     const towerTarget = tower.getInteractableTarget(pos, dir);
     if (towerTarget) return towerTarget;
+
+    // 3. Collectible Red Jerry Cans (when not already carrying one)
+    if (!survival.hasFuelCan) {
+      for (const can of trailWorld.fuelCans) {
+        if (!can.mesh.visible) continue;
+        if (pos.distanceTo(can.position) < 3.6) {
+          const toCan = new THREE.Vector3().subVectors(can.position, pos).normalize();
+          if (toCan.dot(dir) > 0.25) {
+            return { id: 'jerry_can', label: '[E] Pick Up Jerry Can', extraId: can.id };
+          }
+        }
+      }
+    }
+
+    // 4. Generator Shed fuel drop-off (when carrying a can)
+    if (survival.hasFuelCan && pos.distanceTo(trailWorld.generatorRefuelPos) < 4.2) {
+      const toGen = new THREE.Vector3().subVectors(trailWorld.generatorRefuelPos, pos).normalize();
+      if (toGen.dot(dir) > 0.22) {
+        return { id: 'generator_refuel', label: '[E] Refuel Generator (+45%)' };
+      }
+    }
+
+    // 5. East Radio Shed Exterior Field-Fault Reset Box (optional manual fix!)
+    if (hasActiveBeaconFault() && pos.distanceTo(trailWorld.radioResetBoxPos) < 4.2) {
+      const toBox = new THREE.Vector3().subVectors(trailWorld.radioResetBoxPos, pos).normalize();
+      if (toBox.dot(dir) > 0.25) {
+        return { id: 'radio_reset', label: '[E] Reset East Beacon Fault (+Bonus)' };
+      }
+    }
+
     if (jeep.canEnter(pos)) {
       return {
         id: 'jeep',
         label: '[E] Drive Forestry 4×4',
       };
     }
+
     // Check proximity to ground stone campfire pit
     const fireDist = pos.distanceTo(compound.campfireWorldPos);
     if (fireDist < 4.0) {
@@ -799,6 +955,7 @@ function bootstrap(): void {
       return;
     }
     sectorMap.close();
+    noteOverlay.close();
     const tel = getActiveTelemetry();
     input.exitPointerLock();
     sound.playRadioOpen();
@@ -815,6 +972,7 @@ function bootstrap(): void {
       return;
     }
     radioOverlay.close();
+    noteOverlay.close();
     input.exitPointerLock();
     const tel = getActiveTelemetry();
     sectorMap.updateHeading(tel.headingDeg, tel.sector);
@@ -823,7 +981,7 @@ function bootstrap(): void {
 
   const input = new InputManager(canvas, {
     onToggleSearchlight: () => {
-      if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+      if (gamePhase !== 'playing' || settingsOverlay.isOpen() || noteOverlay.isOpen()) return;
       if (inVehicle) {
         const on = jeep.toggleHeadlights();
         sound.playToggleClick(on);
@@ -851,7 +1009,7 @@ function bootstrap(): void {
       hud.showToast(mode === 'chase' ? 'Chase Camera' : 'Cab View', 1200);
     },
     onToggleThermal: () => {
-      if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+      if (gamePhase !== 'playing' || settingsOverlay.isOpen() || noteOverlay.isOpen()) return;
       const ok = tools.toggleThermal();
       sound.playThermalToggle(ok);
       if (!ok && tools.battery <= 4) {
@@ -862,6 +1020,10 @@ function bootstrap(): void {
     onToggleMap: openMap,
     onInteract: () => {
       if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+      if (noteOverlay.isOpen()) {
+        noteOverlay.close();
+        return;
+      }
       if (inVehicle) {
         enterOrExitVehicle(false);
         return;
@@ -871,7 +1033,36 @@ function bootstrap(): void {
       const target = getCombinedInteractTarget(camera.position, dir);
       if (!target) return;
 
-      if (target.id === 'jeep') {
+      if (target.id === 'note' && target.noteDef) {
+        openStoryNote(target.noteDef);
+      } else if (target.id === 'jerry_can' && target.extraId) {
+        if (survival.pickupFuelCan(target.extraId)) {
+          trailWorld.setFuelCanCollected(target.extraId, true);
+          sound.playToggleClick(true);
+          hud.showToast('Picked up Red Jerry Can — take to Generator Shed', 2800);
+        }
+      } else if (target.id === 'generator_refuel') {
+        const added = survival.pourFuelIntoGenerator();
+        if (added > 0) {
+          fuelWarningShown = false;
+          sound.playFuelPour();
+          if (!powerOnline) {
+            setPowerState(true, false);
+          }
+          hud.showDispatchSubtitle(`Generator refueled (+${Math.round(added)}%). Station power stabilized.`, 3200);
+        }
+      } else if (target.id === 'radio_reset') {
+        if (hasActiveBeaconFault()) {
+          anomalyManager.clearEventById('beacon_fault', makeCurrentCtx());
+          anomalyManager.correct += 1;
+          tools.rechargeBattery(40);
+          sound.playResetSwitch();
+          hud.showDispatchSubtitle(
+            'Dispatch: East beacon back online — nice field repair, Ridge 9! +1 Bonus & +40% NV battery.',
+            4800,
+          );
+        }
+      } else if (target.id === 'jeep') {
         enterOrExitVehicle(true);
       } else if (target.id === 'radio') openRadio();
       else if (target.id === 'map') openMap();
@@ -884,7 +1075,7 @@ function bootstrap(): void {
         hud.showToast(lit ? 'Campfire lit' : 'Campfire extinguished', 1800);
       } else if (target.id === 'charger') {
         if (!powerOnline) {
-          hud.showDispatchSubtitle('Charger offline — reset breaker panel first [E].', 3200);
+          hud.showDispatchSubtitle('Charger offline — reset breaker or refuel generator [E].', 3200);
         } else {
           tools.rechargeBattery(100);
           sound.playToggleClick(true);
@@ -892,10 +1083,14 @@ function bootstrap(): void {
         }
       } else if (target.id === 'breaker') {
         if (!powerOnline) {
-          setPowerState(true, false);
-          anomalyManager.clearEventById('power_surge', makeCurrentCtx());
-          sound.playBreakerSnap(true);
-          hud.showDispatchSubtitle('Breaker reset — cabin power & radio restored.', 3000);
+          if (survival.isFuelActive(shiftClock.currentShift.id) && survival.generatorFuel <= 0.1) {
+            hud.showDispatchSubtitle('Generator tank empty! Bring a Red Jerry Can to the shed [E].', 3600);
+          } else {
+            setPowerState(true, false);
+            anomalyManager.clearEventById('power_surge', makeCurrentCtx());
+            sound.playBreakerSnap(true);
+            hud.showDispatchSubtitle('Breaker reset — cabin power & radio restored.', 3000);
+          }
         } else {
           hud.showDispatchSubtitle('Breaker panel is already online.', 2000);
         }
@@ -909,6 +1104,10 @@ function bootstrap(): void {
         } else if (settingsReturnTo === 'menu' && gamePhase === 'menu') {
           menu.setVisible(true);
         }
+        return;
+      }
+      if (noteOverlay.isOpen()) {
+        noteOverlay.close();
         return;
       }
       if (gamePhase === 'menu' || gamePhase === 'summary' || gamePhase === 'failed') return;
@@ -1048,6 +1247,7 @@ function bootstrap(): void {
       openOverlay(type) {
         radioOverlay.close();
         sectorMap.close();
+        noteOverlay.close();
         gameOverlays.hidePause();
         if (type === 'radio') {
           gamePhase = 'playing';
@@ -1069,6 +1269,40 @@ function bootstrap(): void {
       },
       triggerFail(reason = 'Wildfire Uncontained — Campfire spread across Sector A3.') {
         triggerFail(reason);
+      },
+      triggerTrueEnding() {
+        STORY_NOTES.forEach((n) => survival.collectedNotes.add(n.id));
+        persistCollectedNotes();
+        storyNotes.setCollected(survival.collectedNotes);
+        triggerShiftComplete();
+      },
+      triggerReplacedEnding() {
+        triggerFail('3+ uncontained anomalies breached Ridge 9.', true);
+      },
+      setWarmth(val) {
+        survival.warmth = Math.max(0, Math.min(100, val));
+      },
+      setFuel(val) {
+        survival.generatorFuel = Math.max(0, Math.min(100, val));
+      },
+      giveFuelCan() {
+        survival.hasFuelCan = true;
+      },
+      collectNote(id) {
+        survival.collectedNotes.add(id);
+        persistCollectedNotes();
+        storyNotes.setCollected(survival.collectedNotes);
+      },
+      openNote(id) {
+        const def = STORY_NOTES.find((n) => n.id === id);
+        if (def) openStoryNote(def);
+      },
+      getSurvivalState() {
+        return {
+          ...lastSurvival,
+          notesFound: survival.collectedNotes.size,
+          collectedNotes: Array.from(survival.collectedNotes),
+        };
       },
       setJeepPose(x, z, headingRad, headlightsOn) {
         jeep.setPose(x, z, headingRad, headlightsOn);
@@ -1161,14 +1395,28 @@ function bootstrap(): void {
       ];
       return { title: 'ORIENTATION CHECKLIST', items, hints };
     }
-    return {
-      title: 'WATCH ORDERS',
-      items: [
-        { text: 'Scan valley • Report Hazards/Anomalies (R)', done: anomalyManager.correct > 0 },
-        { text: 'Watch Breaker [E] & NV Battery [T]', done: false },
-      ],
-    };
+    const items: ObjectiveItem[] = [
+      { text: 'Scan valley • Report Hazards/Anomalies (R)', done: anomalyManager.correct > 0 },
+      { text: 'Watch Breaker [E] & NV Battery [T]', done: false },
+    ];
+    if (lastSurvival.fuelActiveOnShift && lastSurvival.generatorFuel < 35) {
+      items.push({
+        text: survival.hasFuelCan
+          ? 'Bring Red Jerry Can to Generator Shed [E]'
+          : `Refuel Generator (${Math.round(lastSurvival.generatorFuel)}%) — Find Jerry Can`,
+        done: false,
+      });
+    }
+    if (lastSurvival.warmth < 35) {
+      items.push({
+        text: 'Warm up at Stove, Campfire, or Brazier!',
+        done: false,
+      });
+    }
+    return { title: 'WATCH ORDERS', items };
   };
+
+  const stoveWorldPos = new THREE.Vector3(TOWER_POS.x + 1.82, TOWER_DECK_Y + 0.65, TOWER_POS.z + 1.56);
 
   const tick = (now: number) => {
     rafId = requestAnimationFrame(tick);
@@ -1178,13 +1426,15 @@ function bootstrap(): void {
 
     // Gate ALL simulation timers, animations, physics, weather & audio while paused!
     const isPaused = gamePhase === 'paused';
+    const noteReading = noteOverlay.isOpen();
     const dt = isPaused ? 0 : rawDt;
+    const simDt = isPaused || noteReading ? 0 : rawDt;
     if (!isPaused) {
       simTime += dt;
       boundaryToastCooldown = Math.max(0, boundaryToastCooldown - dt);
     }
 
-    const activePlay = gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen() && !settingsOverlay.isOpen();
+    const activePlay = gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen() && !settingsOverlay.isOpen() && !noteReading;
     const zoomHeld = activePlay && !inVehicle ? (debugZoomOverride ?? input.state.zoomHeld) : false;
     const toolsState = tools.update(
       dt,
@@ -1224,7 +1474,7 @@ function bootstrap(): void {
       }
       if (moveRes.hitBoundary && boundaryToastCooldown <= 0) {
         boundaryToastCooldown = 4.0;
-        hud.showToast('Dense wilderness ahead — stay near Ridge 9 station.', 3200);
+        hud.showToast('Impassable ridge ahead — return to Ridge 9 trails.', 3200);
       }
       if (shiftClock.currentShift.id === 'tutorial') {
         const distFromCenter = Math.hypot(camera.position.x - TOWER_POS.x, camera.position.z - TOWER_POS.z);
@@ -1247,7 +1497,7 @@ function bootstrap(): void {
     // Update Forestry 4x4 Jeep (physics when driving, gentle suspension settle when parked)
     if (!isPaused) {
       jeep.update(
-        dt,
+        simDt,
         simTime,
         activePlay && inVehicle,
         activePlay && inVehicle ? input.state : null,
@@ -1269,7 +1519,7 @@ function bootstrap(): void {
       sound.updateVehicleAudio(false, 0, 0, false);
     }
 
-    // 1. Weather, Lightning Flashes, Wind Sway & Global Rain
+    // 1. Weather, Lightning Flashes, Wind Sway, God Rays, Fireflies, Pollen & Global Rain
     if (!isPaused) {
       lastWeatherState = weather.update(dt, simTime, camera.position, (delaySec, strength) => {
         sound.scheduleThunder(delaySec, strength);
@@ -1285,6 +1535,10 @@ function bootstrap(): void {
       tower.update(simTime, lastWeatherState.windStrength, lastWeatherState.rainIntensity);
       tower.setClockMinutes(shiftClock.inGameMinutes);
       compound.update(simTime, lastWeatherState.rainIntensity, activePreset.id === 2 || activePreset.id === 3 || activePreset.id === 5);
+      trailWorld.setBeaconFaultActive(hasActiveBeaconFault());
+      trailWorld.setGeneratorFuelLow(lastSurvival.fuelActiveOnShift && lastSurvival.generatorFuel < 32);
+      trailWorld.update(simTime);
+      storyNotes.update(simTime);
       landmarks.update(simTime, activePreset.lights.beaconScale);
 
       const foot = player.getFootPosition();
@@ -1332,21 +1586,51 @@ function bootstrap(): void {
 
     camera.getWorldDirection(tmpCamDir);
 
-    if (gamePhase === 'playing') {
-      // Opening Dispatch radio check-in at 0:02s
+    if (gamePhase === 'playing' && !noteReading) {
+      // Opening Dispatch narrative radio check-in at 0:02s
       if (openingDispatchTimer >= 0) {
-        openingDispatchTimer -= dt;
+        openingDispatchTimer -= simDt;
         if (openingDispatchTimer <= 0) {
           openingDispatchTimer = -1;
-          hud.showDispatchSubtitle(
-            'Dispatch to Ridge 9 — check in. Scan the lake basin and report any smoke or unusual activity on Channel 1 (R).',
-            6800,
-          );
-          sound.playRadioOpen();
+          const intro = getDispatchIntroForShift(shiftClock.currentShift.id);
+          hud.showDispatchSubtitle(intro.text, 7200);
+          if (!intro.silent) sound.playRadioOpen();
         }
       }
 
-      const clk = shiftClock.update(dt);
+      // Light "30% Valheim" Survival: Warmth & Generator Fuel
+      const nearStove = insideCabin && camera.position.distanceTo(stoveWorldPos) < 3.6;
+      const nearCampfire = compound.isCampfireLit() && camera.position.distanceTo(compound.campfireWorldPos) < 4.5;
+      const nearBrazier = camera.position.distanceTo(trailWorld.brazierWorldPos) < 4.8;
+      lastSurvival = survival.update({
+        dt: simDt,
+        elapsedTime: simTime,
+        shiftId: shiftClock.currentShift.id,
+        moodId: activePreset.id,
+        rainIntensity: lastWeatherState.rainIntensity,
+        inVehicleCab: inVehicle && jeep.getState().cameraMode === 'cab',
+        nearHeatSource: nearStove || nearCampfire || nearBrazier,
+        insideTowerCabin: insideCabin,
+      });
+
+      if (lastSurvival.fuelActiveOnShift && lastSurvival.generatorFuel < 28 && !fuelWarningShown) {
+        fuelWarningShown = true;
+        hud.showDispatchSubtitle(
+          'WARNING: Station generator fuel below 30%. Bring a Red Jerry Can to the Generator Shed [E]!',
+          5500,
+        );
+      }
+      if (lastSurvival.fuelDepletedJustNow) {
+        setPowerState(false, false);
+        breakerShake = 0.65;
+        sound.playBreakerSnap(false);
+        hud.showDispatchSubtitle(
+          'GENERATOR DRY — Lights & VHF radio offline! Find a Red Jerry Can & refuel at the shed [E].',
+          6500,
+        );
+      }
+
+      const clk = shiftClock.update(simDt);
       if (clk.triggerDeepMood) {
         selectMood(shiftClock.currentShift.deepMood, true);
         hud.showDispatchSubtitle('Dispatch: Dusk has fallen. Switch to Thermal [T] or Searchlight [F] as needed.', 4500);
@@ -1355,7 +1639,7 @@ function bootstrap(): void {
         triggerShiftComplete();
       } else {
         if (powerOnline && shiftClock.currentShift.breakerTripChance > 0) {
-          breakerTimer -= dt;
+          breakerTimer -= simDt;
           if (breakerTimer <= 0) {
             breakerTimer = 55 + Math.random() * 55;
             if (Math.random() < shiftClock.currentShift.breakerTripChance) {
@@ -1380,7 +1664,7 @@ function bootstrap(): void {
           simTime,
         );
         const evtRes = anomalyManager.update(
-          dt,
+          simDt,
           shiftClock.currentShift.minShiftTier,
           shiftClock.currentShift.spawnIntervalMin,
           shiftClock.currentShift.spawnIntervalMax,
@@ -1442,9 +1726,9 @@ function bootstrap(): void {
     const shakeMag = isPaused ? 0 : Math.max(lastWeatherState.shakeAmount * 0.09, breakerShake * 0.055);
     const savedCamX = camera.position.x;
     const savedCamY = camera.position.y;
-    if (shakeMag > 0.002) {
-      camera.position.x += Math.sin(simTime * 57.0) * shakeMag;
-      camera.position.y += Math.cos(simTime * 49.0) * shakeMag;
+    if (shakeMag > 0.002 || lastSurvival.shiverOffset !== 0) {
+      camera.position.x += Math.sin(simTime * 57.0) * shakeMag + lastSurvival.shiverOffset;
+      camera.position.y += Math.cos(simTime * 49.0) * shakeMag + lastSurvival.shiverOffset * 0.5;
     }
 
     const telemetry = getActiveTelemetry();
@@ -1493,6 +1777,14 @@ function bootstrap(): void {
         jeepSpeedKmh: Math.abs(js.speed) * 3.6,
         jeepCamMode: js.cameraMode,
         jeepLightsOn: js.headlightsOn,
+        warmth: lastSurvival.warmth,
+        warmingActive: lastSurvival.warmingActive,
+        frostIntensity: lastSurvival.frostIntensity,
+        generatorFuel: lastSurvival.generatorFuel,
+        fuelActive: lastSurvival.fuelActiveOnShift,
+        hasFuelCan: lastSurvival.hasFuelCan,
+        notesFound: survival.collectedNotes.size,
+        totalNotes: STORY_NOTES.length,
       },
     );
   };
@@ -1508,12 +1800,15 @@ function bootstrap(): void {
     settingsOverlay.dispose();
     radioOverlay.dispose();
     sectorMap.dispose();
+    noteOverlay.dispose();
     gameOverlays.dispose();
     hud.dispose();
     tools.dispose();
     weather.dispose();
     jeep.dispose();
     groundCover.dispose();
+    storyNotes.dispose();
+    trailWorld.dispose();
     compound.dispose();
     tower.dispose();
     landmarks.dispose();

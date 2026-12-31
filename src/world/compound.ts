@@ -350,6 +350,17 @@ export function createGroundCompound(
     fireSmoke.push(puff);
   }
 
+  // Rising drifting HDR orange campfire embers
+  const emberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.92, 0.22) });
+  const emberGeo = new THREE.OctahedronGeometry(0.042, 0);
+  const fireEmbers: THREE.Mesh[] = [];
+  for (let i = 0; i < 16; i++) {
+    const e = new THREE.Mesh(emberGeo, emberMat);
+    e.position.set((Math.sin(i * 4.3) * 0.35), 0.7 + (i % 5) * 0.45, Math.cos(i * 3.1) * 0.35);
+    fireGroup.add(e);
+    fireEmbers.push(e);
+  }
+
   // Split-log bench beside campfire (embedded deep!)
   const benchLocalG = getTerrainHeight(fc.x + 0.2, fc.z + 2.45) - fireY;
   const campBench = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.14, 0.42), plankMat);
@@ -372,6 +383,7 @@ export function createGroundCompound(
     flameMesh.visible = lit;
     fireLight.visible = lit;
     for (const p of fireSmoke) p.visible = lit;
+    for (const e of fireEmbers) e.visible = lit;
   };
   setCampfireLit(true);
 
@@ -578,6 +590,13 @@ export function createGroundCompound(
           const sc = 0.65 + rise * 0.28;
           p.scale.setScalar(sc);
           (p.material as THREE.MeshBasicMaterial).opacity = Math.max(0.02, 0.26 * (1 - rise / 3.8));
+        });
+        fireEmbers.forEach((e, i) => {
+          const rise = (elapsedTime * (1.2 + (i % 4) * 0.28) + i * 0.43) % 3.6;
+          const swirl = elapsedTime * (1.8 + (i % 3) * 0.4) + i * 1.7;
+          const rad = 0.14 + rise * 0.18;
+          e.position.set(Math.sin(swirl) * rad, 0.55 + rise, Math.cos(swirl * 0.85) * rad);
+          e.scale.setScalar(Math.max(0.25, 1.0 - rise / 3.8));
         });
       }
     },

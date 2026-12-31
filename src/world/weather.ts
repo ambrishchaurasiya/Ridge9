@@ -256,13 +256,169 @@ export function createWeatherSystem(): WeatherSystem {
   }
   group.add(mistGroup);
 
+  // ---------------------------------------------------------------------------
+  // 2b. Extra Ground-Hugging Forest Mist Ribbons (clearing + lakeshore + pine trunks)
+  // ---------------------------------------------------------------------------
+  const ribbonGeo = new THREE.PlaneGeometry(92, 16);
+  const ribbonItems: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; speed: number; phase: number }> = [];
+  for (let i = 0; i < 12; i++) {
+    const m = new THREE.Mesh(ribbonGeo, mistMat);
+    const angle = (i / 12) * Math.PI * 2 + 0.25;
+    const rad = i < 6 ? 26 + rng() * 34 : 95 + rng() * 90;
+    const baseX = Math.cos(angle) * rad;
+    const baseZ = (i < 6 ? -8 : -168) + Math.sin(angle) * rad * 0.78;
+    const baseY = i < 6 ? 16.5 + rng() * 3.8 : WATER_LEVEL + 2.4 + rng() * 4.5;
+    m.position.set(baseX, baseY, baseZ);
+    m.scale.set(0.75 + rng() * 0.85, 0.7 + rng() * 0.5, 1);
+    mistGroup.add(m);
+    ribbonItems.push({ mesh: m, baseX, baseZ, speed: 1.6 + rng() * 2.0, phase: rng() * Math.PI * 2 });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. Slanted Golden God Rays / Sun Shafts (Golden Sunset & Misty Dawn!)
+  // ---------------------------------------------------------------------------
+  const godRayGroup = new THREE.Group();
+  godRayGroup.name = 'GoldenGodRays';
+
+  const rayCanvas = document.createElement('canvas');
+  rayCanvas.width = 64;
+  rayCanvas.height = 256;
+  const rc = rayCanvas.getContext('2d');
+  if (rc) {
+    const hGrad = rc.createLinearGradient(0, 0, 64, 0);
+    hGrad.addColorStop(0.0, 'rgba(255, 224, 152, 0)');
+    hGrad.addColorStop(0.32, 'rgba(255, 218, 138, 0.42)');
+    hGrad.addColorStop(0.5, 'rgba(255, 238, 185, 0.78)');
+    hGrad.addColorStop(0.68, 'rgba(255, 218, 138, 0.42)');
+    hGrad.addColorStop(1.0, 'rgba(255, 224, 152, 0)');
+    rc.fillStyle = hGrad;
+    rc.fillRect(0, 0, 64, 256);
+    rc.globalCompositeOperation = 'destination-in';
+    const vGrad = rc.createLinearGradient(0, 0, 0, 256);
+    vGrad.addColorStop(0.0, 'rgba(255,255,255,0)');
+    vGrad.addColorStop(0.28, 'rgba(255,255,255,0.85)');
+    vGrad.addColorStop(0.76, 'rgba(255,255,255,0.55)');
+    vGrad.addColorStop(1.0, 'rgba(255,255,255,0)');
+    rc.fillStyle = vGrad;
+    rc.fillRect(0, 0, 64, 256);
+  }
+  const rayTex = new THREE.CanvasTexture(rayCanvas);
+  rayTex.colorSpace = THREE.SRGBColorSpace;
+
+  const rayMat = new THREE.MeshBasicMaterial({
+    map: rayTex,
+    color: new THREE.Color(1.05, 0.78, 0.44),
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const rayGeo = new THREE.PlaneGeometry(34, 240);
+  const rayMeshes: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; phase: number }> = [];
+  for (let i = 0; i < 9; i++) {
+    const rm = new THREE.Mesh(rayGeo, rayMat);
+    const angle = -1.1 + i * 0.28;
+    const dist = 95 + rng() * 165;
+    const bx = Math.sin(angle) * dist * 1.15 + (rng() - 0.5) * 40;
+    const bz = -Math.cos(angle) * dist * 0.85 - 40;
+    const by = 52 + rng() * 28;
+    rm.position.set(bx, by, bz);
+    rm.scale.set(0.85 + rng() * 0.75, 0.85 + rng() * 0.35, 1);
+    rm.rotation.z = -0.62;
+    godRayGroup.add(rm);
+    rayMeshes.push({ mesh: rm, baseX: bx, baseY: by, baseZ: bz, phase: rng() * Math.PI * 2 });
+  }
+  godRayGroup.renderOrder = 4;
+  group.add(godRayGroup);
+
+  // ---------------------------------------------------------------------------
+  // 4. Living Night Fireflies & Sunset/Dawn Golden Pollen Motes
+  // ---------------------------------------------------------------------------
+  const softDotCanvas = document.createElement('canvas');
+  softDotCanvas.width = 32;
+  softDotCanvas.height = 32;
+  const sdc = softDotCanvas.getContext('2d');
+  if (sdc) {
+    const dg = sdc.createRadialGradient(16, 16, 0, 16, 16, 16);
+    dg.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    dg.addColorStop(0.32, 'rgba(255, 232, 165, 0.72)');
+    dg.addColorStop(1.0, 'rgba(255, 195, 95, 0.0)');
+    sdc.fillStyle = dg;
+    sdc.fillRect(0, 0, 32, 32);
+  }
+  const softDotTex = new THREE.CanvasTexture(softDotCanvas);
+
+  // Fireflies (subtle HDR glowing orbs hovering near grass & lakeshore at Twilight/Night)
+  const fireflyCount = 80;
+  const ffPos = new Float32Array(fireflyCount * 3);
+  const ffBase: Array<{ x: number; y: number; z: number; phase: number; sp: number }> = [];
+  for (let i = 0; i < fireflyCount; i++) {
+    const nearLake = i >= 44;
+    const fx = nearLake ? (rng() - 0.5) * 190 : (rng() - 0.5) * 68;
+    const fz = nearLake ? -90 - rng() * 165 : -24 + rng() * 64;
+    const fy = nearLake ? WATER_LEVEL + 1.1 + rng() * 2.4 : 14.9 + rng() * 2.6;
+    ffPos[i * 3] = fx;
+    ffPos[i * 3 + 1] = fy;
+    ffPos[i * 3 + 2] = fz;
+    ffBase.push({ x: fx, y: fy, z: fz, phase: rng() * Math.PI * 2, sp: 0.7 + rng() * 0.9 });
+  }
+  const ffGeo = new THREE.BufferGeometry();
+  ffGeo.setAttribute('position', new THREE.BufferAttribute(ffPos, 3));
+  const ffMat = new THREE.PointsMaterial({
+    map: softDotTex,
+    color: new THREE.Color(1.65, 1.25, 0.35),
+    size: 0.42,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const fireflies = new THREE.Points(ffGeo, ffMat);
+  fireflies.name = 'NightFireflies';
+  group.add(fireflies);
+
+  // Golden Pollen / Dust Motes (Sunset & Dawn)
+  const pollenCount = 96;
+  const plPos = new Float32Array(pollenCount * 3);
+  const plBase: Array<{ x: number; y: number; z: number; phase: number }> = [];
+  for (let i = 0; i < pollenCount; i++) {
+    const px = (rng() - 0.5) * 64;
+    const py = 14.8 + rng() * 20.5;
+    const pz = -26 + rng() * 58;
+    plPos[i * 3] = px;
+    plPos[i * 3 + 1] = py;
+    plPos[i * 3 + 2] = pz;
+    plBase.push({ x: px, y: py, z: pz, phase: rng() * Math.PI * 2 });
+  }
+  const plGeo = new THREE.BufferGeometry();
+  plGeo.setAttribute('position', new THREE.BufferAttribute(plPos, 3));
+  const plMat = new THREE.PointsMaterial({
+    map: softDotTex,
+    color: new THREE.Color(1.15, 0.92, 0.55),
+    size: 0.22,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const pollen = new THREE.Points(plGeo, plMat);
+  pollen.name = 'GoldenPollenMotes';
+  group.add(pollen);
+
   // Weather targets & lightning state
   let targetRain = 0;
   let targetWind = 0.35;
   let targetMist = 0.25;
+  let targetRayOpacity = 0.16;
+  let targetFirefly = 0.0;
+  let targetPollen = 0.42;
   let curRain = 0;
   let curWind = 0.35;
   let curMist = 0.25;
+  let curRay = 0.16;
+  let curFirefly = 0.0;
+  let curPollen = 0.42;
   let qualityEnabled = true;
 
   let lightningTimer = 6.5;
@@ -281,27 +437,44 @@ export function createWeatherSystem(): WeatherSystem {
         targetRain = moodId === 5 ? 1.0 : 0.72;
         targetWind = moodId === 5 ? 1.55 : 1.15;
         targetMist = 0.78;
+        targetRayOpacity = 0.0;
+        targetFirefly = 0.0;
+        targetPollen = 0.0;
         mistMat.color.setHex(0x7c8a96);
         rainUniforms.uColor.value.setHex(0xc4d4e4);
       } else if (moodId === 4) {
         targetRain = 0.0;
         targetWind = 0.32;
         targetMist = 0.86;
+        targetRayOpacity = 0.14;
+        targetFirefly = 0.08;
+        targetPollen = 0.38;
+        rayMat.color.setRGB(1.05, 0.84, 0.72);
         mistMat.color.setHex(0xebd2ca);
       } else if (moodId === 3) {
         targetRain = 0.0;
         targetWind = 0.42;
-        targetMist = 0.48;
+        targetMist = 0.52;
+        targetRayOpacity = 0.0;
+        targetFirefly = 0.82;
+        targetPollen = 0.0;
         mistMat.color.setHex(0x3a5275);
       } else if (moodId === 2) {
         targetRain = 0.0;
         targetWind = 0.48;
-        targetMist = 0.42;
+        targetMist = 0.45;
+        targetRayOpacity = 0.03;
+        targetFirefly = 0.62;
+        targetPollen = 0.08;
         mistMat.color.setHex(0x6b6078);
       } else {
         targetRain = 0.0;
         targetWind = 0.28;
-        targetMist = 0.30;
+        targetMist = 0.34;
+        targetRayOpacity = 0.17;
+        targetFirefly = 0.0;
+        targetPollen = 0.48;
+        rayMat.color.setRGB(1.12, 0.78, 0.42);
         mistMat.color.setHex(0xf2c8a2);
       }
     },
@@ -310,11 +483,20 @@ export function createWeatherSystem(): WeatherSystem {
       if (!enabled) {
         rainMesh.visible = false;
         mistGroup.visible = false;
+        godRayGroup.visible = false;
+        fireflies.visible = false;
+        pollen.visible = false;
       }
     },
     setRainDrawCount(count: number) {
       const clamped = Math.max(0, Math.min(dropCount, Math.round(count)));
       rainGeo.setDrawRange(0, clamped * 2);
+      // Scale god rays lightly down on LOW tier (< 600 drops)
+      const isLow = count < 650;
+      godRayGroup.scale.setScalar(isLow ? 0.85 : 1.0);
+      rayMeshes.forEach((rm, idx) => {
+        rm.mesh.visible = !isLow || idx % 2 === 0;
+      });
     },
     setShelters(shelters: ShelterBox[]) {
       const n = Math.min(MAX_SHELTERS, shelters.length);
@@ -336,6 +518,9 @@ export function createWeatherSystem(): WeatherSystem {
       curRain += (targetRain - curRain) * blend;
       curWind += (targetWind - curWind) * blend;
       curMist += (targetMist - curMist) * blend;
+      curRay += (targetRayOpacity - curRay) * blend;
+      curFirefly += (targetFirefly - curFirefly) * blend;
+      curPollen += (targetPollen - curPollen) * blend;
 
       // Update global camera-centered rain streaks
       rainUniforms.uTime.value = elapsedTime;
@@ -344,7 +529,7 @@ export function createWeatherSystem(): WeatherSystem {
       rainUniforms.uCameraPos.value.copy(cameraPos);
       rainMesh.visible = qualityEnabled && curRain > 0.02;
 
-      // Update low drifting valley mist wisps facing camera horizontally
+      // Update low drifting valley mist wisps + forest mist ribbons
       mistGroup.visible = qualityEnabled && curMist > 0.04;
       if (mistGroup.visible) {
         mistMat.opacity = 0.08 + curMist * 0.22;
@@ -357,6 +542,60 @@ export function createWeatherSystem(): WeatherSystem {
             cameraPos.z - item.mesh.position.z,
           );
         }
+        for (const rb of ribbonItems) {
+          rb.mesh.position.x = rb.baseX + Math.sin(elapsedTime * 0.06 * rb.speed + rb.phase) * 16.0;
+          rb.mesh.position.z = rb.baseZ + Math.cos(elapsedTime * 0.045 + rb.phase) * 8.0;
+          rb.mesh.rotation.y = Math.atan2(
+            cameraPos.x - rb.mesh.position.x,
+            cameraPos.z - rb.mesh.position.z,
+          );
+        }
+      }
+
+      // Slanted Golden God Rays (Sunset & Dawn)
+      godRayGroup.visible = qualityEnabled && curRay > 0.008;
+      if (godRayGroup.visible) {
+        rayMat.opacity = curRay * (0.86 + Math.sin(elapsedTime * 0.35) * 0.14);
+        for (const r of rayMeshes) {
+          r.mesh.position.x = r.baseX + Math.sin(elapsedTime * 0.08 + r.phase) * 6.5;
+          r.mesh.rotation.y = Math.atan2(cameraPos.x - r.mesh.position.x, cameraPos.z - r.mesh.position.z) * 0.45;
+        }
+      }
+
+      // Living HDR Night Fireflies
+      fireflies.visible = qualityEnabled && curFirefly > 0.02;
+      if (fireflies.visible) {
+        ffMat.opacity = curFirefly * (0.72 + Math.sin(elapsedTime * 2.1) * 0.18);
+        const fpa = ffGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < fireflyCount; i++) {
+          const b = ffBase[i];
+          const t = elapsedTime * b.sp + b.phase;
+          fpa.setXYZ(
+            i,
+            b.x + Math.sin(t * 0.65) * 2.1,
+            b.y + Math.sin(t * 1.15) * 0.55,
+            b.z + Math.cos(t * 0.58) * 1.9,
+          );
+        }
+        fpa.needsUpdate = true;
+      }
+
+      // Golden Sunset / Dawn Pollen Motes
+      pollen.visible = qualityEnabled && curPollen > 0.02;
+      if (pollen.visible) {
+        plMat.opacity = curPollen * 0.46;
+        const ppa = plGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pollenCount; i++) {
+          const b = plBase[i];
+          const t = elapsedTime * 0.42 + b.phase;
+          ppa.setXYZ(
+            i,
+            cameraPos.x + ((((b.x - cameraPos.x + t * 2.2) % 64) + 64) % 64) - 32,
+            b.y + Math.sin(t * 1.4) * 0.85,
+            cameraPos.z + ((((b.z - cameraPos.z + t * 0.9) % 58) + 58) % 58) - 29,
+          );
+        }
+        ppa.needsUpdate = true;
       }
 
       // Procedural storm lightning flashes + delayed thunder trigger (1.2–3.0s)
@@ -407,8 +646,17 @@ export function createWeatherSystem(): WeatherSystem {
       rainGeo.dispose();
       rainMat.dispose();
       mistGeo.dispose();
+      ribbonGeo.dispose();
       mistMat.dispose();
       mistTex.dispose();
+      rayGeo.dispose();
+      rayMat.dispose();
+      rayTex.dispose();
+      ffGeo.dispose();
+      ffMat.dispose();
+      plGeo.dispose();
+      plMat.dispose();
+      softDotTex.dispose();
     },
   };
 }

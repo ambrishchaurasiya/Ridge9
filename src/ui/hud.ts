@@ -34,6 +34,14 @@ export interface GameplayHudState {
   jeepSpeedKmh?: number;
   jeepCamMode?: 'cab' | 'chase';
   jeepLightsOn?: boolean;
+  warmth?: number; // 0..100
+  warmingActive?: boolean;
+  frostIntensity?: number; // 0..1
+  generatorFuel?: number; // 0..100
+  fuelActive?: boolean;
+  hasFuelCan?: boolean;
+  notesFound?: number;
+  totalNotes?: number;
 }
 
 export interface HudController {
@@ -190,13 +198,39 @@ export function createHud(container: HTMLElement): HudController {
   drivingBar.className = 'hud-driving-bar hidden';
   drivingBar.id = 'hud-driving-bar';
 
+  // Subtle corner cold-blue frost overlay (below 25% warmth)
+  const frostOverlay = document.createElement('div');
+  frostOverlay.className = 'hud-frost-overlay';
+  frostOverlay.id = 'hud-frost-overlay';
+
+  // Top-right light survival stack (Warmth auto-fades >90%, Fuel on Night 2/3, Can badge, Notes X/4)
+  const survivalRow = document.createElement('div');
+  survivalRow.className = 'hud-survival-row hidden';
+  survivalRow.id = 'hud-survival-row';
+  survivalRow.innerHTML = `
+    <div class="hud-surv-pill" id="hud-warmth-pill">
+      <span id="hud-warmth-lbl">WARM</span>
+      <div class="hud-surv-bar"><div class="hud-surv-fill warmth" id="hud-warmth-fill"></div></div>
+      <span id="hud-warmth-pct">100%</span>
+    </div>
+    <div class="hud-surv-pill hidden" id="hud-fuel-pill">
+      <span>FUEL</span>
+      <div class="hud-surv-bar"><div class="hud-surv-fill fuel" id="hud-fuel-fill"></div></div>
+      <span id="hud-fuel-pct">100%</span>
+    </div>
+    <div class="hud-can-badge hidden" id="hud-can-badge">⛽ FUEL CAN</div>
+    <div class="hud-notes-tag" id="hud-notes-tag">NOTES 0/4</div>
+  `;
+
   container.append(
     thermalOverlay,
+    frostOverlay,
     bino,
     compass,
     shiftBadge,
     objectivePill,
     thermalPill,
+    survivalRow,
     moodToast,
     reticle,
     interactPrompt,
@@ -206,6 +240,16 @@ export function createHud(container: HTMLElement): HudController {
     tutorialBar,
     fpsEl,
   );
+
+  const warmthPill = survivalRow.querySelector('#hud-warmth-pill') as HTMLElement;
+  const warmthLbl = survivalRow.querySelector('#hud-warmth-lbl') as HTMLElement;
+  const warmthFill = survivalRow.querySelector('#hud-warmth-fill') as HTMLElement;
+  const warmthPct = survivalRow.querySelector('#hud-warmth-pct') as HTMLElement;
+  const fuelPill = survivalRow.querySelector('#hud-fuel-pill') as HTMLElement;
+  const fuelFill = survivalRow.querySelector('#hud-fuel-fill') as HTMLElement;
+  const fuelPct = survivalRow.querySelector('#hud-fuel-pct') as HTMLElement;
+  const canBadge = survivalRow.querySelector('#hud-can-badge') as HTMLElement;
+  const notesTag = survivalRow.querySelector('#hud-notes-tag') as HTMLElement;
 
   const shiftNameEl = shiftBadge.querySelector('#hud-shift-name') as HTMLElement;
   const shiftClockEl = shiftBadge.querySelector('#hud-shift-clock') as HTMLElement;
@@ -347,8 +391,36 @@ export function createHud(container: HTMLElement): HudController {
           thermalFillEl.classList.toggle('low', gameplay.battery < 25);
           thermalPill.classList.toggle('active', gameplay.thermalAmount > 0.05);
           thermalPctEl.textContent = `${Math.round(gameplay.battery)}%`;
+
+          // Survival row: warmth (auto-fades when >90% & not warming), fuel (Night 2/3), fuel can, notes X/4
+          survivalRow.classList.remove('hidden');
+          const warmth = Math.max(0, Math.min(100, gameplay.warmth ?? 100));
+          const warming = Boolean(gameplay.warmingActive);
+          warmthPill.style.opacity = warmth > 90 && !warming ? '0' : '1';
+          warmthPill.classList.toggle('cold', warmth < 30 && !warming);
+          warmthPill.classList.toggle('warming', warming && warmth < 99);
+          warmthLbl.textContent = warming && warmth < 99 ? 'WARMING' : 'WARM';
+          warmthFill.style.width = `${warmth.toFixed(0)}%`;
+          warmthPct.textContent = `${Math.round(warmth)}%`;
+
+          const frost = Math.max(0, Math.min(1, gameplay.frostIntensity ?? 0));
+          frostOverlay.style.opacity = (frost * (zoomAmount > 0.5 ? 0.35 : 0.85)).toFixed(3);
+
+          const fuelActive = Boolean(gameplay.fuelActive);
+          fuelPill.classList.toggle('hidden', !fuelActive);
+          if (fuelActive) {
+            const f = Math.max(0, Math.min(100, gameplay.generatorFuel ?? 100));
+            fuelFill.style.width = `${f.toFixed(0)}%`;
+            fuelPct.textContent = `${Math.round(f)}%`;
+            fuelPill.classList.toggle('fuel-low', f < 30);
+          }
+
+          canBadge.classList.toggle('hidden', !gameplay.hasFuelCan);
+          notesTag.textContent = `NOTES ${gameplay.notesFound ?? 0}/${gameplay.totalNotes ?? 4}`;
         } else {
           thermalPill.classList.add('hidden');
+          survivalRow.classList.add('hidden');
+          frostOverlay.style.opacity = '0';
           objectivePill.classList.add('hidden');
           tutorialBar.classList.add('hidden');
           drivingBar.classList.add('hidden');
@@ -431,11 +503,13 @@ export function createHud(container: HTMLElement): HudController {
       window.clearTimeout(toastTimeout);
       window.clearTimeout(subTimeout);
       thermalOverlay.remove();
+      frostOverlay.remove();
       bino.remove();
       compass.remove();
       shiftBadge.remove();
       objectivePill.remove();
       thermalPill.remove();
+      survivalRow.remove();
       moodToast.remove();
       reticle.remove();
       interactPrompt.remove();

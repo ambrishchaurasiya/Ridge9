@@ -33,6 +33,14 @@ export interface SaveGameData {
     headlightsOn: boolean;
     inVehicle: boolean;
   };
+  survival?: {
+    warmth: number;
+    generatorFuel: number;
+    hasFuelCan: boolean;
+    usedFuelCans: string[];
+    collectedNotes: string[];
+    storyFlags: Record<string, boolean>;
+  };
   tutorialStepsDone?: {
     walkedOutside: boolean;
     scannedOrDescended: boolean;

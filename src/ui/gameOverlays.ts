@@ -5,6 +5,10 @@ export interface SummaryStats {
   falseAlarms: number;
   grade: 'S' | 'A' | 'B' | 'C';
   hasNextShift: boolean;
+  notesFound?: number;
+  totalNotes?: number;
+  isTrueEnding?: boolean;
+  dawnSubtitle?: string;
 }
 
 export interface GameOverlaysController {
@@ -13,7 +17,7 @@ export interface GameOverlaysController {
   showPause: () => void;
   hidePause: () => void;
   showSummary: (stats: SummaryStats) => void;
-  showFail: (reason: string, correct: number, survivalStr: string) => void;
+  showFail: (reason: string, correct: number, survivalStr: string, replacedEntry?: string) => void;
   hideEndScreens: () => void;
   dispose: () => void;
 }
@@ -116,15 +120,26 @@ export function createGameOverlays(
     endOpen = true;
     pauseWrap.classList.add('hidden');
     failWrap.classList.add('hidden');
+    const notesTotal = stats.totalNotes ?? 4;
+    const notesFound = stats.notesFound ?? 0;
+    const trueBanner = stats.isTrueEnding
+      ? '<div class="ending-true-badge">★ TRUE ENDING — THE WHOLE TRUTH ★</div>'
+      : '';
+    const dawnLine = stats.dawnSubtitle
+      ? `<p class="ending-quote">"${stats.dawnSubtitle}"</p>`
+      : '';
     summaryWrap.innerHTML = `
-      <div class="status-card">
+      <div class="status-card${stats.isTrueEnding ? ' true-ending-card' : ''}">
         <div class="modal-kicker">06:00 AM • DAWN RELIEF ARRIVED</div>
         <div class="modal-title">${stats.shiftTitle}</div>
+        ${trueBanner}
         <div class="grade-badge grade-${stats.grade.toLowerCase()}">${stats.grade}</div>
-        <div class="summary-stats-grid">
+        ${dawnLine}
+        <div class="summary-stats-grid" style="grid-template-columns:repeat(4,1fr);">
           <div><span class="stat-val">${stats.correct}</span><span class="stat-lbl">CORRECT</span></div>
           <div><span class="stat-val">${stats.missed}</span><span class="stat-lbl">MISSED</span></div>
-          <div><span class="stat-val">${stats.falseAlarms}</span><span class="stat-lbl">FALSE ALARMS</span></div>
+          <div><span class="stat-val">${stats.falseAlarms}</span><span class="stat-lbl">FALSE</span></div>
+          <div><span class="stat-val">${notesFound}/${notesTotal}</span><span class="stat-lbl">NOTES</span></div>
         </div>
         <div class="status-btn-stack">
           ${stats.hasNextShift ? '<button type="button" class="entry-btn" id="summary-next-btn">Next Shift</button>' : ''}
@@ -148,16 +163,20 @@ export function createGameOverlays(
     summaryWrap.classList.remove('hidden');
   };
 
-  const showFail = (reason: string, correct: number, survivalStr: string) => {
+  const showFail = (reason: string, correct: number, survivalStr: string, replacedEntry?: string) => {
     pauseOpen = false;
     endOpen = true;
     pauseWrap.classList.add('hidden');
     summaryWrap.classList.add('hidden');
+    const replacedHtml = replacedEntry
+      ? `<div class="replaced-note-scrap"><div class="replaced-scrap-lbl">NOTE 1 — NEW ENTRY FOUND ON DESK</div>${replacedEntry}</div>`
+      : '';
     failWrap.innerHTML = `
       <div class="status-card fail-card">
-        <div class="modal-kicker fail-kicker">SHIFT LOST</div>
-        <div class="modal-title fail-title">CONTACT TERMINATED</div>
+        <div class="modal-kicker fail-kicker">SHIFT LOST • REPLACED ENDING</div>
+        <div class="modal-title fail-title">${replacedEntry ? 'CONTACT REPLACED' : 'CONTACT TERMINATED'}</div>
         <p class="fail-reason">${reason}</p>
+        ${replacedHtml}
         <div class="summary-stats-grid" style="grid-template-columns:1fr 1fr;">
           <div><span class="stat-val">${correct}</span><span class="stat-lbl">CONFIRMED</span></div>
           <div><span class="stat-val">${survivalStr}</span><span class="stat-lbl">DURATION</span></div>

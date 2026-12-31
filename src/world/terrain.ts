@@ -14,15 +14,18 @@ import { COMPOUND_LAYOUT } from './colliders';
 import { fbm2D, lerp, ridgedFbm2D, smoothstep } from './noise';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 
+export type TrailId = 'north' | 'east' | 'south';
+
 export interface RoadQuery {
   distance: number;
   signedOffset: number; // Negative/positive across road width for twin wheel rut math
+  trailId?: TrailId | null;
 }
 
-// Precomputed winding south logging road polyline for fast deterministic distance queries
+// 1) South logging road: clearing -> closed logging gate -> winding descent
 const ROAD_CONTROL_POINTS = [
-  new THREE.Vector2(0, 56),
-  new THREE.Vector2(-12, 92),
+  new THREE.Vector2(0, 38),
+  new THREE.Vector2(-10, 82),
   new THREE.Vector2(-48, 148),
   new THREE.Vector2(18, 205),
   new THREE.Vector2(66, 260),
@@ -34,26 +37,58 @@ const ROAD_CONTROL_POINTS = [
   new THREE.Vector2(126, 738),
 ];
 
+// 2) North trail: clearing -> East shore arc (dry land!) -> North Lakeshore Cabin & Dock
+const NORTH_TRAIL_CONTROL_POINTS = [
+  new THREE.Vector2(0, -22),
+  new THREE.Vector2(56, -24),
+  new THREE.Vector2(138, -32),
+  new THREE.Vector2(236, -80),
+  new THREE.Vector2(278, -158),
+  new THREE.Vector2(252, -242),
+  new THREE.Vector2(174, -296),
+  new THREE.Vector2(92, -314),
+  new THREE.Vector2(38, -316),
+];
+
+// 3) East trail: clearing -> winding ascent -> East Ridge Radio Tower & Generator Shed
+const EAST_TRAIL_CONTROL_POINTS = [
+  new THREE.Vector2(22, 4),
+  new THREE.Vector2(76, 2),
+  new THREE.Vector2(146, -8),
+  new THREE.Vector2(218, -28),
+  new THREE.Vector2(286, -48),
+  new THREE.Vector2(342, -60),
+];
+
 const roadCurve2D = new THREE.SplineCurve(ROAD_CONTROL_POINTS);
-const ROAD_SAMPLES: THREE.Vector2[] = roadCurve2D.getSpacedPoints(140);
+const ROAD_SAMPLES: THREE.Vector2[] = roadCurve2D.getSpacedPoints(145);
+
+const northTrailCurve = new THREE.SplineCurve(NORTH_TRAIL_CONTROL_POINTS);
+const NORTH_TRAIL_SAMPLES: THREE.Vector2[] = northTrailCurve.getSpacedPoints(110);
+
+const eastTrailCurve = new THREE.SplineCurve(EAST_TRAIL_CONTROL_POINTS);
+const EAST_TRAIL_SAMPLES: THREE.Vector2[] = eastTrailCurve.getSpacedPoints(85);
 
 export const ROAD_HALF_WIDTH = 5.4;
+export const TRAIL_HALF_WIDTH = 3.9; // Comfortably wide for Forestry 4x4 Jeep
 
 export function getRoadPoints(): readonly THREE.Vector2[] {
   return ROAD_SAMPLES;
 }
 
-export function queryRoad(x: number, z: number): RoadQuery {
-  if (z < 34 || z > 780 || x < -175 || x > 215) {
-    return { distance: 9999, signedOffset: 9999 };
-  }
+export function getTrailPoints(id: TrailId): readonly THREE.Vector2[] {
+  if (id === 'north') return NORTH_TRAIL_SAMPLES;
+  if (id === 'east') return EAST_TRAIL_SAMPLES;
+  return ROAD_SAMPLES;
+}
 
+function queryPolyline(x: number, z: number, pts: readonly THREE.Vector2[]): { distance: number; signedOffset: number } {
   let minDistSq = Infinity;
   let signedBest = 9999;
 
-  for (let i = 0; i < ROAD_SAMPLES.length - 1; i++) {
-    const a = ROAD_SAMPLES[i];
-    const b = ROAD_SAMPLES[i + 1];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
     const abx = b.x - a.x;
     const abz = b.y - a.y;
     const abLenSq = abx * abx + abz * abz;
@@ -66,15 +101,77 @@ export function queryRoad(x: number, z: number): RoadQuery {
     if (dSq < minDistSq) {
       minDistSq = dSq;
       const abLen = Math.sqrt(abLenSq) || 1;
-      const cross = (abx * dz - abz * dx) / abLen;
-      signedBest = cross;
+      signedBest = (abx * dz - abz * dx) / abLen;
     }
   }
   return { distance: Math.sqrt(minDistSq), signedOffset: signedBest };
 }
 
+export function queryRoad(x: number, z: number): RoadQuery {
+  if (z < 24 || z > 780 || x < -175 || x > 215) {
+    return { distance: 9999, signedOffset: 9999, trailId: null };
+  }
+  const q = queryPolyline(x, z, ROAD_SAMPLES);
+  return { distance: q.distance, signedOffset: q.signedOffset, trailId: 'south' };
+}
+
+export function queryTrailNetwork(x: number, z: number): { distance: number; trailId: TrailId | null; signedOffset: number; halfWidth: number } {
+  let bestDist = 9999;
+  let bestId: TrailId | null = null;
+  let bestSigned = 9999;
+  let bestHalf = TRAIL_HALF_WIDTH;
+
+  if (x > -24 && x < 310 && z > -340 && z < 10) {
+    const qn = queryPolyline(x, z, NORTH_TRAIL_SAMPLES);
+    if (qn.distance < bestDist) {
+      bestDist = qn.distance;
+      bestId = 'north';
+      bestSigned = qn.signedOffset;
+      bestHalf = TRAIL_HALF_WIDTH;
+    }
+  }
+  if (x > 2 && x < 370 && z > -90 && z < 32) {
+    const qe = queryPolyline(x, z, EAST_TRAIL_SAMPLES);
+    if (qe.distance < bestDist) {
+      bestDist = qe.distance;
+      bestId = 'east';
+      bestSigned = qe.signedOffset;
+      bestHalf = TRAIL_HALF_WIDTH;
+    }
+  }
+  if (z > 24 && z < 440 && x > -145 && x < 110) {
+    const qs = queryPolyline(x, z, ROAD_SAMPLES);
+    if (qs.distance < bestDist) {
+      bestDist = qs.distance;
+      bestId = 'south';
+      bestSigned = qs.signedOffset;
+      bestHalf = ROAD_HALF_WIDTH;
+    }
+  }
+
+  return { distance: bestDist, trailId: bestId, signedOffset: bestSigned, halfWidth: bestHalf };
+}
+
 export function getRoadDistance(x: number, z: number): number {
   return queryRoad(x, z).distance;
+}
+
+/**
+ * Checks whether (x, z) is inside the soft navigable Ridge 9 valley bounds
+ * (clearing + North Cabin trail + East Radio Ridge trail + South Gate clearing).
+ */
+export function isInsideRidge9Bounds(x: number, z: number): { inside: boolean; clampedX: number; clampedZ: number } {
+  const dist = Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z);
+  const maxR = 455;
+  if (dist <= maxR) {
+    return { inside: true, clampedX: x, clampedZ: z };
+  }
+  const s = maxR / dist;
+  return {
+    inside: false,
+    clampedX: TOWER_POS.x + (x - TOWER_POS.x) * s,
+    clampedZ: TOWER_POS.z + (z - TOWER_POS.z) * s,
+  };
 }
 
 /**
@@ -185,17 +282,19 @@ function getBaseTerrainHeight(x: number, z: number): number {
 export function getTerrainHeight(x: number, z: number): number {
   let h = getBaseTerrainHeight(x, z);
 
-  // Smoothly grade the southern winding logging road into the hillside (zero raised ribbon needed)
-  const roadDist = getRoadDistance(x, z);
-  if (roadDist < ROAD_HALF_WIDTH + 9.0) {
-    const smoothT = 1 - smoothstep(ROAD_HALF_WIDTH - 0.5, ROAD_HALF_WIDTH + 9.0, roadDist);
+  // Smoothly grade South logging road, North lakeshore trail, and East radio trail into hillsides
+  const tq = queryTrailNetwork(x, z);
+  const gradePad = tq.halfWidth + 7.5;
+  if (tq.distance < gradePad) {
+    const smoothT = 1 - smoothstep(tq.halfWidth - 0.5, gradePad, tq.distance);
+    const sampleStep = tq.trailId === 'south' ? 5 : 4;
     const localAvg =
-      (getBaseTerrainHeight(x + 5, z) +
-        getBaseTerrainHeight(x - 5, z) +
-        getBaseTerrainHeight(x, z + 5) +
-        getBaseTerrainHeight(x, z - 5)) *
+      (getBaseTerrainHeight(x + sampleStep, z) +
+        getBaseTerrainHeight(x - sampleStep, z) +
+        getBaseTerrainHeight(x, z + sampleStep) +
+        getBaseTerrainHeight(x, z - sampleStep)) *
       0.25;
-    h = lerp(h, localAvg, smoothT * 0.78);
+    h = lerp(h, localAvg, smoothT * (tq.trailId === 'south' ? 0.78 : 0.72));
   }
 
   return h;
@@ -338,21 +437,22 @@ function createTerrainSplatMap(): THREE.DataTexture {
       const u = ix / (size - 1);
       const x = -half + u * WORLD_SIZE;
 
-      const rq = queryRoad(x, z);
-      const nEdge = fbm2D(x * 0.09 + 4.1, z * 0.09 - 2.3, 2) * 1.15;
+      const tq = queryTrailNetwork(x, z);
+      const nEdge = fbm2D(x * 0.09 + 4.1, z * 0.09 - 2.3, 2) * 0.95;
 
-      const startFade = smoothstep(50, 78, z);
-      const roadW = ROAD_HALF_WIDTH + nEdge;
-      const roadOnly = rq.distance < roadW + 3.2
-        ? (1 - smoothstep(roadW * 0.42, roadW + 2.8, rq.distance)) * startFade
+      const startFade = tq.trailId === 'south' ? smoothstep(32, 62, z) : 1.0;
+      const roadW = tq.halfWidth + nEdge;
+      const roadOnly = tq.trailId && tq.distance < roadW + 3.0
+        ? (1 - smoothstep(roadW * 0.42, roadW + 2.4, tq.distance)) * startFade * (tq.trailId === 'south' ? 1.0 : 0.92)
         : 0;
       const trailAmt = getCompoundTrailFactor(x, z) * 0.78;
       const roadAmt = Math.max(roadOnly, trailAmt);
 
       let rutAmt = 0;
       if (roadOnly > 0.25) {
-        const rutDist = Math.abs(Math.abs(rq.signedOffset) - 1.65);
-        rutAmt = (1 - smoothstep(0.32, 1.05, rutDist)) * startFade;
+        const rutOffset = tq.trailId === 'south' ? 1.65 : 1.05;
+        const rutDist = Math.abs(Math.abs(tq.signedOffset) - rutOffset);
+        rutAmt = (1 - smoothstep(0.28, 0.92, rutDist)) * startFade * (tq.trailId === 'south' ? 1.0 : 0.78);
       }
 
       const elev = getTerrainHeight(x, z);
@@ -424,7 +524,7 @@ export function createWorldHeightMaskTexture(): THREE.DataTexture {
 
       getTerrainNormal(x, z, tmpN);
       const lakeNorm = getLakeNormalizedDistance(x, z);
-      const rq = queryRoad(x, z);
+      const tq = queryTrailNetwork(x, z);
       const trail = getCompoundTrailFactor(x, z);
 
       let mask = 1.0;
@@ -434,9 +534,9 @@ export function createWorldHeightMaskTexture(): THREE.DataTexture {
       // Keep off steep rocky cliffs & alpine peaks
       mask *= smoothstep(0.68, 0.88, tmpN.y);
       mask *= 1 - smoothstep(115, 165, h);
-      // Keep off South logging road & compound dirt trails
-      if (rq.distance < ROAD_HALF_WIDTH + 3.0 && z > 48) {
-        mask *= smoothstep(ROAD_HALF_WIDTH - 0.8, ROAD_HALF_WIDTH + 2.4, rq.distance);
+      // Keep off South logging road, North lakeshore trail, East radio trail & compound dirt paths
+      if (tq.trailId && tq.distance < tq.halfWidth + 2.6) {
+        mask *= smoothstep(tq.halfWidth - 0.6, tq.halfWidth + 2.1, tq.distance);
       }
       mask *= 1 - smoothstep(0.28, 0.65, trail);
 

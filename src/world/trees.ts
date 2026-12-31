@@ -12,6 +12,7 @@ import {
   getRoadDistance,
   getTerrainHeight,
   getTerrainNormal,
+  queryTrailNetwork,
 } from './terrain';
 
 export interface ForestBundle {
@@ -234,8 +235,9 @@ export function createForestAndRocks(
     if (Math.hypot(x - LANDMARKS.cliffOverhang.x, z - LANDMARKS.cliffOverhang.z) < 42) return true;
     if (x < -190 && x > -340 && Math.abs(z - LANDMARKS.cliffOverhang.z) < 32) return true;
 
-    // South logging road corridor & gate sightline
-    if (getRoadDistance(x, z) < ROAD_HALF_WIDTH + 6.5) return true;
+    // All 3 connected drivable trails (North Cabin, East Radio Tower, South Logging Road) + gate sightline
+    const tq = queryTrailNetwork(x, z);
+    if (tq.trailId && tq.distance < tq.halfWidth + 4.8) return true;
     if (z > 40 && z < 165 && Math.abs(x) < 16) return true;
 
     // Lake & wet shoreline band
@@ -516,6 +518,8 @@ export function createForestAndRocks(
     if (Math.hypot(x - COMPOUND_LAYOUT.campfire.x, z - COMPOUND_LAYOUT.campfire.z) < 5.0) return true;
     if (Math.hypot(x - COMPOUND_LAYOUT.jeepBay.x, z - COMPOUND_LAYOUT.jeepBay.z) < 6.5) return true;
     if (Math.hypot(x - COMPOUND_LAYOUT.overlookBench.x, z - COMPOUND_LAYOUT.overlookBench.z) < 5.0) return true;
+    const tq = queryTrailNetwork(x, z);
+    if (tq.trailId && tq.distance < tq.halfWidth + 2.8) return true;
     return false;
   };
 
@@ -541,7 +545,9 @@ export function createForestAndRocks(
     const a = rng() * Math.PI * 2;
     const distScale = 0.94 + rng() * 0.14;
     const x = Math.cos(a) * 230 * distScale;
-    const z = -168 + Math.sin(a) * 121 * distScale;
+    const z = -168 + Math.sin(a) * 120 * distScale;
+    const tqShore = queryTrailNetwork(x, z);
+    if (tqShore.trailId && tqShore.distance < tqShore.halfWidth + 2.5) continue;
     if (Math.abs(x - LANDMARKS.cabin.x) < 16 && z < -250) continue;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL - 0.8 || y > WATER_LEVEL + 4.8) continue;
@@ -643,7 +649,8 @@ export function createForestAndRocks(
     }
 
     if (getLakeNormalizedDistance(x, z) < 1.03) continue;
-    if (getRoadDistance(x, z) < ROAD_HALF_WIDTH - 0.6) continue;
+    const tqClutter = queryTrailNetwork(x, z);
+    if (tqClutter.trailId && tqClutter.distance < tqClutter.halfWidth - 0.35) continue;
     if (Math.hypot(x - TOWER_POS.x, z - TOWER_POS.z) < 6.5) continue;
 
     const y = getTerrainHeight(x, z);

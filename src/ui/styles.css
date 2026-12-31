@@ -1414,3 +1414,247 @@ body.pointer-locked #game-canvas {
   color: #cfe8d4;
   font-style: normal;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Milestone 8B: Warmth, Frost Tint, Generator Fuel, Notes & Dual Endings     */
+/* -------------------------------------------------------------------------- */
+.hud-frost-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(ellipse at 0% 0%, rgba(145, 212, 255, 0.55) 0%, transparent 45%),
+    radial-gradient(ellipse at 100% 0%, rgba(145, 212, 255, 0.55) 0%, transparent 45%),
+    radial-gradient(ellipse at 0% 100%, rgba(125, 198, 250, 0.62) 0%, transparent 48%),
+    radial-gradient(ellipse at 100% 100%, rgba(125, 198, 250, 0.62) 0%, transparent 48%);
+  box-shadow: inset 0 0 85px rgba(105, 185, 255, 0.36);
+  transition: opacity 0.28s ease;
+}
+
+.hud-survival-row {
+  position: fixed;
+  top: 50px;
+  right: 18px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.hud-surv-pill {
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(14, 18, 22, 0.72);
+  border: 1px solid rgba(250, 241, 224, 0.22);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  color: var(--ivory);
+  transition: opacity 0.35s ease, border-color 0.2s ease;
+}
+
+.hud-surv-pill.cold {
+  border-color: rgba(130, 205, 255, 0.72);
+  color: #cbeaff;
+}
+
+.hud-surv-pill.warming {
+  border-color: rgba(255, 168, 76, 0.78);
+  color: #ffe2bd;
+}
+
+.hud-surv-pill.fuel-low {
+  border-color: rgba(232, 75, 58, 0.85);
+  color: #ffc2ba;
+}
+
+.hud-surv-bar {
+  width: 44px;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.hud-surv-fill {
+  height: 100%;
+  transition: width 0.15s linear;
+}
+
+.hud-surv-fill.warmth {
+  background: linear-gradient(90deg, #64b8ff, #f5a64d);
+}
+
+.hud-surv-fill.fuel {
+  background: linear-gradient(90deg, #e84b3a, #f2b46d);
+}
+
+.hud-can-badge {
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(148, 34, 24, 0.78);
+  border: 1px solid rgba(255, 130, 108, 0.65);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: #ffe7e2;
+}
+
+.hud-notes-tag {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(24, 19, 14, 0.62);
+  border: 1px solid rgba(242, 180, 109, 0.3);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.14em;
+  color: var(--amber);
+}
+
+/* Aged-Paper Torn Logbook Note Reader */
+.note-parchment-card {
+  width: min(460px, 92vw);
+  max-height: 88vh;
+  overflow-y: auto;
+  padding: 20px 24px;
+  border-radius: 6px;
+  background:
+    radial-gradient(circle at 18% 20%, rgba(255, 250, 234, 0.92), rgba(226, 206, 166, 0.96) 72%, rgba(196, 170, 128, 0.98) 100%);
+  border: 2px solid #7d6240;
+  box-shadow:
+    0 20px 56px rgba(0, 0, 0, 0.72),
+    inset 0 0 28px rgba(108, 76, 38, 0.32);
+  color: #2b2116;
+  font-family: Georgia, 'Times New Roman', serif;
+  transform: rotate(-0.4deg);
+}
+
+.note-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  border-bottom: 1px dashed rgba(74, 52, 28, 0.42);
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+}
+
+.note-kicker {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  color: #7c3820;
+}
+
+.note-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #22180e;
+  margin-top: 2px;
+}
+
+.note-close-btn {
+  appearance: none;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: rgba(58, 40, 22, 0.12);
+  border: 1px solid rgba(58, 40, 22, 0.42);
+  color: #2e2012;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  cursor: pointer;
+}
+
+.note-close-btn:hover {
+  background: rgba(58, 40, 22, 0.24);
+}
+
+.note-meta {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #5c4328;
+  margin-bottom: 12px;
+}
+
+.note-body {
+  font-size: 14px;
+  line-height: 1.62;
+  color: #261b10;
+  white-space: pre-wrap;
+}
+
+.note-footer {
+  margin-top: 14px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(74, 52, 28, 0.32);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: #6b5034;
+}
+
+/* Dual Endings */
+.true-ending-card {
+  border-color: rgba(255, 214, 112, 0.72) !important;
+  box-shadow: 0 18px 54px rgba(0, 0, 0, 0.65), 0 0 36px rgba(242, 180, 109, 0.24) !important;
+}
+
+.ending-true-badge {
+  margin-top: 6px;
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(242, 180, 109, 0.22);
+  border: 1px solid #ffd475;
+  color: #ffe7a8;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+}
+
+.ending-quote {
+  margin: 6px 0 8px;
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #f4e6ca;
+}
+
+.replaced-note-scrap {
+  margin: 8px 0 12px;
+  padding: 9px 12px;
+  border-radius: 4px;
+  background: rgba(214, 194, 158, 0.14);
+  border: 1px dashed rgba(232, 75, 58, 0.55);
+  color: #f7dfd8;
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-size: 11.5px;
+  line-height: 1.48;
+  text-align: left;
+}
+
+.replaced-scrap-lbl {
+  font-family: var(--font-mono);
+  font-style: normal;
+  font-size: 8.5px;
+  letter-spacing: 0.14em;
+  color: #ff9c8e;
+  margin-bottom: 4px;
+}
+
+@media (max-width: 680px) {
+  .hud-survival-row {
+    top: 42px;
+    right: 10px;
+  }
+}
+
