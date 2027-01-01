@@ -42,7 +42,17 @@ import { createNoteOverlay } from './ui/noteOverlay';
 import { createRadioOverlay } from './ui/radioOverlay';
 import { createSectorMap } from './ui/sectorMap';
 import { createSettingsOverlay } from './ui/settingsOverlay';
+import { createBiomeAtmosphereFX } from './world/atmosphere';
+import {
+  BIOME_ATMOSPHERES,
+  getBiomeAt,
+  getWorldHeight,
+  getWorldPois,
+  type BiomeId,
+  type WorldPoi,
+} from './world/biomes';
 import { createCC0WorldProps } from './world/cc0Props';
+import { createChunkManager, type ChunkStats } from './world/chunkManager';
 import { createGroundCompound } from './world/compound';
 import { COMPOUND_LAYOUT, SpatialColliderGrid, type ShelterBox } from './world/colliders';
 import { TOWER_DECK_Y, TOWER_POS, getCompassCardinal, getSectorFromWorldXZ } from './world/constants';
@@ -50,15 +60,17 @@ import { createGroundCover } from './world/groundCover';
 import { createLake } from './world/lake';
 import { createLandmarks } from './world/landmarks';
 import { createProceduralTextureLibrary } from './world/proceduralTextures';
+import { DEFAULT_WORLD_SEED, getWorldSeed, setWorldSeed } from './world/seed';
 import { createSkyDome } from './world/sky';
 import { STORY_NOTES, createStoryNotesWorld, getDispatchIntroForShift, type StoryNoteDef } from './world/storyNotes';
-import { createTerrainMesh, getTerrainHeight } from './world/terrain';
+import { createTerrainMesh } from './world/terrain';
 import { generateValheimTopographicMap } from './world/topographicMap';
 import { createLookoutTower, type CabinInteractableId } from './world/tower';
 import { createTrailMarkersAndSurvivalProps } from './world/trailMarkers';
 import { createForestAndRocks } from './world/trees';
 import { createForestryJeep, type VehicleState } from './world/vehicle';
 import { createWeatherSystem } from './world/weather';
+import { createSeededWorldMapDataUrl } from './world/worldAtlasMap';
 
 type GamePhase = 'menu' | 'playing' | 'paused' | 'summary' | 'failed';
 type WorldInteractableId = CabinInteractableId | 'jeep' | 'note' | 'jerry_can' | 'generator_refuel' | 'radio_reset';
@@ -75,15 +87,17 @@ export interface Ridge9DebugHandle {
   setMood: (id: TimeOfDayId) => void;
   setFpsVisible: (visible: boolean) => void;
   setMenuVisible: (visible: boolean) => void;
-  startShift: (id: ShiftId) => void;
+  startShift: (id: ShiftId, seed?: string) => void;
   spawnEvent: (id: string) => string | null;
   clearEvents: () => void;
   tripBreaker: (surgeGreen?: boolean) => void;
   jumpToClock: (minutes: number) => void;
   openOverlay: (type: 'radio' | 'map' | 'pause' | 'settings' | 'none') => void;
+  setMapView: (mode: 'valley' | 'world') => void;
   triggerFail: (reason?: string) => void;
   triggerTrueEnding: () => void;
   triggerReplacedEnding: () => void;
+  triggerUnstuck: () => void;
   setWarmth: (val: number) => void;
   setFuel: (val: number) => void;
   giveFuelCan: () => void;
@@ -111,6 +125,12 @@ export interface Ridge9DebugHandle {
   };
   getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number; mood: string };
   getAssetStats: () => { cc0Active: boolean; textures: number; hdris: number; models: number; placedProps: number };
+  setSeed: (seed: string) => string;
+  getSeed: () => string;
+  getWorldPois: () => readonly WorldPoi[];
+  getChunkStats: () => ChunkStats;
+  getBiomeAt: (x: number, z: number) => BiomeId;
+  flushChunksNow: (x: number, z: number, steps?: number) => void;
   setQualityTier: (tier: QualityTier) => void;
   setDrawDistance: (dd: DrawDistanceTier) => void;
   setAnisotropy: (lv: AnisotropyLevel) => void;
@@ -166,7 +186,7 @@ async function bootstrap(): Promise<void> {
     DEFAULT_FOV,
     window.innerWidth / Math.max(window.innerHeight, 1),
     0.1,
-    2200,
+    4200,
   );
 
   // 2. Editorial Startup Loading Screen + Real CC0 Scanned Assets (with procedural fallback!)
@@ -228,6 +248,12 @@ async function bootstrap(): Promise<void> {
 
   const jeep = createForestryJeep();
   scene.add(jeep.group);
+
+  const chunkManager = createChunkManager(cc0);
+  scene.add(chunkManager.group);
+
+  const biomeFX = createBiomeAtmosphereFX();
+  scene.add(biomeFX.group);
   colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
 
   const survival = new SurvivalSystem();
@@ -420,6 +446,22 @@ async function bootstrap(): Promise<void> {
     if (gamePhase === 'playing') input.requestPointerLock();
   }, topoMap.dataUrl);
 
+  let gameOverlaysRef: { setSeedLabel: (seed: string) => void } | null = null;
+  const applyWorldSeedAndRefresh = (seedInput: string): string => {
+    const { seed } = setWorldSeed(seedInput);
+    chunkManager.rebuildForNewSeed(colliderGrid);
+    const atlasUrl = createSeededWorldMapDataUrl(512);
+    sectorMap.refreshWorldMap(atlasUrl, seed);
+    gameOverlaysRef?.setSeedLabel(seed);
+    if (import.meta.env.DEV) {
+      const pois = getWorldPois();
+      const underwaterPois = pois.filter((p) => getWorldHeight(p.x, p.z) < 0.05);
+      console.log(`[DEV] Seed=${seed} POIs=${pois.length} (${pois.filter((p) => p.kind === 'town').length} towns, ${pois.filter((p) => p.kind === 'lighthouse').length} lighthouses, ${pois.filter((p) => p.kind === 'camp').length} camps) underwater=${underwaterPois.length}`);
+    }
+    return seed;
+  };
+  applyWorldSeedAndRefresh(DEFAULT_WORLD_SEED);
+
   const noteOverlay = createNoteOverlay(uiRoot, () => {
     if (gamePhase === 'playing') input.requestPointerLock();
   });
@@ -514,6 +556,7 @@ async function bootstrap(): Promise<void> {
     const ok = saveGame({
       version: 1,
       savedAt: new Date().toISOString(),
+      worldSeed: getWorldSeed(),
       shiftId: shiftClock.currentShift.id,
       elapsedSeconds: shiftClock.elapsedSeconds,
       inGameMinutes: shiftClock.inGameMinutes,
@@ -557,7 +600,10 @@ async function bootstrap(): Promise<void> {
     menu.refreshRecords();
   };
 
-  const startShift = (shiftId: ShiftId) => {
+  const startShift = (shiftId: ShiftId, worldSeed?: string) => {
+    if (worldSeed !== undefined) {
+      applyWorldSeedAndRefresh(worldSeed);
+    }
     if (radioTransmitTimer !== null) {
       window.clearTimeout(radioTransmitTimer);
       radioTransmitTimer = null;
@@ -616,6 +662,7 @@ async function bootstrap(): Promise<void> {
   const continueSavedShift = () => {
     const save = loadSavedGame();
     if (!save) return;
+    applyWorldSeedAndRefresh(save.worldSeed ?? DEFAULT_WORLD_SEED);
     if (radioTransmitTimer !== null) {
       window.clearTimeout(radioTransmitTimer);
       radioTransmitTimer = null;
@@ -825,6 +872,9 @@ async function bootstrap(): Promise<void> {
     tools.setSearchlightShadows(spec.searchlightShadows, spec.tier === 'ultra' ? 1024 : 512);
     weather.setQualityEnabled(spec.weatherEffectsEnabled);
     weather.setRainDrawCount(spec.rainDropCount);
+    chunkManager.setRingRadius(
+      settings.qualityTier === 'low' ? 2 : settings.qualityTier === 'ultra' ? 4 : 3,
+    );
     groundCover.setGrassCount(spec.grassCount);
     groundCover.setDrawDistance(DRAW_DISTANCE_RADIUS[settings.drawDistance]);
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
@@ -842,6 +892,17 @@ async function bootstrap(): Promise<void> {
 
     player.sensitivityScale = settings.mouseSensitivity;
     player.invertY = settings.invertY;
+  };
+
+  const triggerUnstuck = () => {
+    if (inVehicle) {
+      jeep.setPose(COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z, COMPOUND_LAYOUT.jeepBay.rotY, jeep.getState().headlightsOn);
+      colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 0);
+    } else {
+      player.setPose(TOWER_POS.x, TOWER_POS.z + 0.35, 0, -4);
+    }
+    closeActiveModalsAndLock();
+    hud.showToast(inVehicle ? '4×4 returned to Ridge 9 clearing' : 'Returned to Ridge 9 tower', 2200);
   };
 
   const settingsOverlay = createSettingsOverlay(uiRoot, settings, {
@@ -866,6 +927,7 @@ async function bootstrap(): Promise<void> {
   const gameOverlays = createGameOverlays(uiRoot, {
     onResume: () => closeActiveModalsAndLock(),
     onSaveGame: () => saveCurrentGame(),
+    onUnstuck: () => triggerUnstuck(),
     onOpenSettings: () => {
       settingsReturnTo = 'pause';
       gameOverlays.hidePause();
@@ -882,9 +944,11 @@ async function bootstrap(): Promise<void> {
     onUiHover: () => sound.playUiHover(),
     onUiClick: () => sound.playUiClick(),
   });
+  gameOverlaysRef = gameOverlays;
+  gameOverlays.setSeedLabel(getWorldSeed());
 
   const menu = createMainMenu(uiRoot, {
-    onStartShift: (shiftId) => startShift(shiftId),
+    onStartShift: (shiftId, worldSeed) => startShift(shiftId, worldSeed),
     onContinueShift: () => continueSavedShift(),
     onOpenSettings: () => {
       settingsReturnTo = 'menu';
@@ -1263,13 +1327,14 @@ async function bootstrap(): Promise<void> {
         player.setPose(x, z, headingDeg, pitchDeg);
       },
       setGroundPose(x, z, headingDeg, pitchDeg) {
-        player.setFullPose(x, getTerrainHeight(x, z), z, headingDeg, pitchDeg, false);
+        player.setFullPose(x, getWorldHeight(x, z), z, headingDeg, pitchDeg, false);
       },
       setFullPose(x, footY, z, headingDeg, pitchDeg, crouching = false) {
         player.setFullPose(x, footY, z, headingDeg, pitchDeg, crouching);
       },
       setDoorOpen(open) {
         tower.setDoorOpen(open);
+        lighting.refreshIndoorShadows();
       },
       setCampfireLit(lit) {
         compound.setCampfireLit(lit);
@@ -1292,8 +1357,8 @@ async function bootstrap(): Promise<void> {
       setMenuVisible(visible) {
         menu.setVisible(visible);
       },
-      startShift(id) {
-        startShift(id);
+      startShift(id, seed) {
+        startShift(id, seed);
       },
       spawnEvent(id) {
         const st = anomalyManager.spawnById(id, makeCurrentCtx());
@@ -1423,6 +1488,33 @@ async function bootstrap(): Promise<void> {
           mood: activePreset.label,
         };
       },
+      setMapView(mode) {
+        sectorMap.setViewMode(mode);
+      },
+      triggerUnstuck() {
+        triggerUnstuck();
+      },
+      setSeed(seed) {
+        return applyWorldSeedAndRefresh(seed);
+      },
+      getSeed() {
+        return getWorldSeed();
+      },
+      getWorldPois() {
+        return getWorldPois();
+      },
+      getChunkStats() {
+        return chunkManager.getStats();
+      },
+      getBiomeAt(x, z) {
+        return getBiomeAt(x, z);
+      },
+      flushChunksNow(x, z, steps = 40) {
+        const focus = new THREE.Vector3(x, getWorldHeight(x, z), z);
+        for (let i = 0; i < steps; i++) {
+          chunkManager.update(0.016, simTime, focus, colliderGrid, lighting.activeKeyDirection, lighting.fog.color, lighting.fog.density, activePreset.lights.keyIsMoon);
+        }
+      },
       getAssetStats() {
         return {
           cc0Active: cc0.active,
@@ -1503,10 +1595,12 @@ async function bootstrap(): Promise<void> {
 
   const stoveWorldPos = new THREE.Vector3(TOWER_POS.x + 1.82, TOWER_DECK_Y + 0.65, TOWER_POS.z + 1.56);
 
+  const tmpColorScratch = new THREE.Color();
+  const tmpBiomeColorScratch = new THREE.Color();
   const tick = (now: number) => {
     rafId = requestAnimationFrame(tick);
     if (webglLost) return;
-    const rawDt = Math.min((now - lastTime) / 1000, 0.05);
+    const rawDt = Math.max(0, Math.min((now - lastTime) / 1000, 0.05));
     lastTime = now;
 
     // Gate ALL simulation timers, animations, physics, weather & audio while paused!
@@ -1828,25 +1922,66 @@ async function bootstrap(): Promise<void> {
 
     const interactTarget = activePlay ? getCombinedInteractTarget(camera.position, tmpCamDir) : null;
 
-    // 2. Half/Two-Thirds-res planar reflection render pass
-    lake.renderReflection(renderer, scene, camera, [weather.rainMesh, weather.mistGroup]);
+    // 1b. Stream outer 256m deterministic chunks & smoothly lerp biome atmosphere/particles
+    const activeBiome = getBiomeAt(camera.position.x, camera.position.z);
+    const biomeAtmo = BIOME_ATMOSPHERES[activeBiome];
+    const atmoLerp = Math.max(0, Math.min(1, 1 - Math.exp(-1.5 * Math.max(0, Math.min(rawDt, 0.1)))));
+    const targetFogColor = tmpColorScratch.setHex(activePreset.fog.color);
+    if (activeBiome !== 'pine') {
+      targetFogColor.lerp(tmpBiomeColorScratch.setHex(biomeAtmo.fogColor), activePreset.lights.keyIsMoon ? 0.28 : 0.48);
+    }
+    lighting.fog.color.lerp(targetFogColor, atmoLerp);
+    const targetFogDensity = activePreset.fog.density * biomeAtmo.fogDensityMul;
+    lighting.fog.density += (targetFogDensity - lighting.fog.density) * atmoLerp;
+
+    chunkManager.update(
+      dt,
+      simTime,
+      camera.position,
+      colliderGrid,
+      lighting.activeKeyDirection,
+      lighting.fog.color,
+      lighting.fog.density,
+      activePreset.lights.keyIsMoon,
+    );
+    biomeFX.update(
+      rawDt,
+      simTime,
+      camera.position,
+      biomeAtmo.particleMode,
+      activePreset.lights.keyIsMoon,
+    );
+
+    // Keep sky dome centered on active camera across the entire 4km x 4km seeded world
+    sky.mesh.position.copy(camera.position);
+
+    // 2. Frustum-culled planar lake reflection render pass
+    lake.renderReflection(renderer, scene, camera, [weather.rainMesh, weather.mistGroup, biomeFX.group]);
 
     // 3. Main Linear HDR pass -> Selective UnrealBloomPass -> Contact AO + ACES + Film Grain -> sRGB
+    const frameStartMs = performance.now();
     postProcessing.render(scene, camera);
+    const frameMs = performance.now() - frameStartMs;
 
     camera.position.x = savedCamX;
     camera.position.y = savedCamY;
 
     const objInfo = buildObjectives(gamePhase === 'playing' || gamePhase === 'paused');
     const js = jeep.getState();
+    const chunkStats = chunkManager.getStats();
 
+    const ppStats = postProcessing.getLastRenderStats();
     hud.update(
       telemetry,
       toolsState.zoomAmount,
       rawDt,
       {
-        calls: renderer.info.render.calls,
-        triangles: renderer.info.render.triangles,
+        calls: ppStats.calls,
+        triangles: ppStats.triangles,
+        frameMs,
+        chunks: chunkStats.loadedChunks,
+        biome: activeBiome,
+        seed: getWorldSeed(),
       },
       activePreset.label,
       {
@@ -1899,6 +2034,8 @@ async function bootstrap(): Promise<void> {
     hud.dispose();
     tools.dispose();
     weather.dispose();
+    biomeFX.dispose();
+    chunkManager.dispose(colliderGrid);
     jeep.dispose();
     groundCover.dispose();
     storyNotes.dispose();

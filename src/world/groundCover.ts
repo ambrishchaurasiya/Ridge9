@@ -657,6 +657,9 @@ export function createGroundCover(): GroundCoverBundle {
       fogColorHex,
       fogDensity,
     ) {
+      const inCoreHub = Math.max(Math.abs(playerPos.x), Math.abs(playerPos.z)) < 470;
+      group.visible = inCoreHub;
+      if (!inCoreHub) return;
       grassUniforms.uTime.value = elapsedTime;
       grassUniforms.uWindStrength.value = windStrength;
       grassUniforms.uCenterPos.value.copy(playerPos);

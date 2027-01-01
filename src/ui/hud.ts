@@ -3,6 +3,10 @@ import type { PlayerTelemetry } from '../gameplay/playerController';
 export interface RenderStats {
   calls: number;
   triangles: number;
+  frameMs?: number;
+  chunks?: number;
+  biome?: string;
+  seed?: string;
 }
 
 export interface ObjectiveItem {
@@ -453,7 +457,11 @@ export function createHud(container: HTMLElement): HudController {
               renderStats.triangles >= 1000
                 ? `${Math.round(renderStats.triangles / 1000)}k`
                 : `${renderStats.triangles}`;
-            fpsEl.textContent = `${fps} FPS · ${renderStats.calls} DC · ${triStr} Δ${moodSuffix}`;
+            const msStr = renderStats.frameMs !== undefined ? ` · ${renderStats.frameMs.toFixed(1)}ms` : '';
+            const chunkStr = renderStats.chunks !== undefined ? ` · ${renderStats.chunks} CHK` : '';
+            const biomeStr = renderStats.biome ? ` · ${renderStats.biome.toUpperCase()}` : '';
+            const seedStr = renderStats.seed ? ` · ${renderStats.seed}` : '';
+            fpsEl.textContent = `${fps} FPS${msStr} · ${renderStats.calls} DC · ${triStr} Δ${chunkStr}${biomeStr}${seedStr}${moodSuffix}`;
           } else {
             fpsEl.textContent = `${fps} FPS${moodSuffix}`;
           }

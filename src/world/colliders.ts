@@ -48,6 +48,8 @@ function cellKey(cx: number, cz: number): string {
 export class SpatialColliderGrid {
   private readonly circles = new Map<string, CircleCollider[]>();
   private readonly boxes = new Map<string, AabbCollider[]>();
+  private readonly chunkCircles = new Map<string, Array<{ key: string; col: CircleCollider }>>();
+  private readonly chunkBoxes = new Map<string, Array<{ key: string; col: AabbCollider }>>();
   private allBoxes: AabbCollider[] = [];
   private dynamicVehicleCircle: CircleCollider | null = null;
   private circleCount = 0;
@@ -55,6 +57,8 @@ export class SpatialColliderGrid {
   public clear(): void {
     this.circles.clear();
     this.boxes.clear();
+    this.chunkCircles.clear();
+    this.chunkBoxes.clear();
     this.allBoxes = [];
     this.dynamicVehicleCircle = null;
     this.circleCount = 0;
@@ -68,13 +72,18 @@ export class SpatialColliderGrid {
     return this.allBoxes.length;
   }
 
-  public addCircle(x: number, z: number, r: number): void {
+  public addCircle(x: number, z: number, r: number, chunkId?: string): void {
     if (r <= 0.02) return;
     const col: CircleCollider = { x, z, r };
     const minCx = Math.floor((x - r) / CELL_SIZE);
     const maxCx = Math.floor((x + r) / CELL_SIZE);
     const minCz = Math.floor((z - r) / CELL_SIZE);
     const maxCz = Math.floor((z + r) / CELL_SIZE);
+    let chunkList = chunkId ? this.chunkCircles.get(chunkId) : undefined;
+    if (chunkId && !chunkList) {
+      chunkList = [];
+      this.chunkCircles.set(chunkId, chunkList);
+    }
     for (let cx = minCx; cx <= maxCx; cx++) {
       for (let cz = minCz; cz <= maxCz; cz++) {
         const k = cellKey(cx, cz);
@@ -84,18 +93,24 @@ export class SpatialColliderGrid {
           this.circles.set(k, bucket);
         }
         bucket.push(col);
+        chunkList?.push({ key: k, col });
       }
     }
     this.circleCount++;
   }
 
-  public addBox(minX: number, maxX: number, minZ: number, maxZ: number): void {
+  public addBox(minX: number, maxX: number, minZ: number, maxZ: number, chunkId?: string): void {
     const col: AabbCollider = { minX, maxX, minZ, maxZ };
     this.allBoxes.push(col);
     const minCx = Math.floor(minX / CELL_SIZE);
     const maxCx = Math.floor(maxX / CELL_SIZE);
     const minCz = Math.floor(minZ / CELL_SIZE);
     const maxCz = Math.floor(maxZ / CELL_SIZE);
+    let chunkList = chunkId ? this.chunkBoxes.get(chunkId) : undefined;
+    if (chunkId && !chunkList) {
+      chunkList = [];
+      this.chunkBoxes.set(chunkId, chunkList);
+    }
     for (let cx = minCx; cx <= maxCx; cx++) {
       for (let cz = minCz; cz <= maxCz; cz++) {
         const k = cellKey(cx, cz);
@@ -105,7 +120,41 @@ export class SpatialColliderGrid {
           this.boxes.set(k, bucket);
         }
         bucket.push(col);
+        chunkList?.push({ key: k, col });
       }
+    }
+  }
+
+  public unregisterChunk(chunkId: string): void {
+    const cList = this.chunkCircles.get(chunkId);
+    if (cList) {
+      const removed = new Set<CircleCollider>();
+      for (const entry of cList) {
+        const bucket = this.circles.get(entry.key);
+        if (bucket) {
+          const idx = bucket.indexOf(entry.col);
+          if (idx >= 0) bucket.splice(idx, 1);
+          if (bucket.length === 0) this.circles.delete(entry.key);
+        }
+        removed.add(entry.col);
+      }
+      this.circleCount = Math.max(0, this.circleCount - removed.size);
+      this.chunkCircles.delete(chunkId);
+    }
+    const bList = this.chunkBoxes.get(chunkId);
+    if (bList) {
+      const removed = new Set<AabbCollider>();
+      for (const entry of bList) {
+        const bucket = this.boxes.get(entry.key);
+        if (bucket) {
+          const idx = bucket.indexOf(entry.col);
+          if (idx >= 0) bucket.splice(idx, 1);
+          if (bucket.length === 0) this.boxes.delete(entry.key);
+        }
+        removed.add(entry.col);
+      }
+      this.allBoxes = this.allBoxes.filter((b) => !removed.has(b));
+      this.chunkBoxes.delete(chunkId);
     }
   }
 
@@ -153,7 +202,11 @@ export class SpatialColliderGrid {
       nearCircles.add(this.dynamicVehicleCircle);
     }
 
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 3; pass++) {
+      let pushSumX = 0;
+      let pushSumZ = 0;
+      let hitCount = 0;
+
       for (const c of nearCircles) {
         const dx = out.x - c.x;
         const dz = out.z - c.z;
@@ -161,13 +214,14 @@ export class SpatialColliderGrid {
         const distSq = dx * dx + dz * dz;
         if (distSq < minDist * minDist) {
           out.hit = true;
+          hitCount++;
           if (distSq > 1e-6) {
             const dist = Math.sqrt(distSq);
             const push = minDist - dist;
-            out.x += (dx / dist) * push;
-            out.z += (dz / dist) * push;
+            pushSumX += (dx / dist) * push;
+            pushSumZ += (dz / dist) * push;
           } else {
-            out.x += minDist;
+            pushSumX += minDist;
           }
         }
       }
@@ -180,24 +234,30 @@ export class SpatialColliderGrid {
         const distSq = dx * dx + dz * dz;
         if (distSq < entityRadius * entityRadius) {
           out.hit = true;
+          hitCount++;
           if (distSq > 1e-6) {
             const dist = Math.sqrt(distSq);
             const push = entityRadius - dist;
-            out.x += (dx / dist) * push;
-            out.z += (dz / dist) * push;
+            pushSumX += (dx / dist) * push;
+            pushSumZ += (dz / dist) * push;
           } else {
             const penLeft = Math.abs(out.x - b.minX);
             const penRight = Math.abs(b.maxX - out.x);
             const penTop = Math.abs(out.z - b.minZ);
             const penBottom = Math.abs(b.maxZ - out.z);
             const minPen = Math.min(penLeft, penRight, penTop, penBottom);
-            if (minPen === penLeft) out.x = b.minX - entityRadius;
-            else if (minPen === penRight) out.x = b.maxX + entityRadius;
-            else if (minPen === penTop) out.z = b.minZ - entityRadius;
-            else out.z = b.maxZ + entityRadius;
+            if (minPen === penLeft) pushSumX += (b.minX - entityRadius) - out.x;
+            else if (minPen === penRight) pushSumX += (b.maxX + entityRadius) - out.x;
+            else if (minPen === penTop) pushSumZ += (b.minZ - entityRadius) - out.z;
+            else pushSumZ += (b.maxZ + entityRadius) - out.z;
           }
         }
       }
+
+      if (hitCount === 0) break;
+      const damp = hitCount > 1 ? 0.65 / Math.sqrt(hitCount) : 1.0;
+      out.x += pushSumX * damp;
+      out.z += pushSumZ * damp;
     }
 
     return out;

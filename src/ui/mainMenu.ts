@@ -7,15 +7,17 @@ import {
   type ShiftId,
 } from '../gameplay/shiftClock';
 import { loadSavedGame } from '../gameplay/saveSystem';
+import { DEFAULT_WORLD_SEED, generateRandomSeed, normalizeSeed } from '../world/seed';
 
 export interface MainMenuController {
   setVisible: (visible: boolean) => void;
   refreshRecords: () => void;
+  getSelectedSeed: () => string;
   dispose: () => void;
 }
 
 export interface MainMenuCallbacks {
-  onStartShift: (shiftId: ShiftId) => void;
+  onStartShift: (shiftId: ShiftId, worldSeed: string) => void;
   onContinueShift?: () => void;
   onOpenSettings: () => void;
   onQuitDesktop?: () => void;
@@ -101,15 +103,35 @@ export function createMainMenu(
     nav.appendChild(quitBtn);
   }
 
-  // Sleek Shift Picker drawer (swaps cleanly in place of main nav)
+  // Sleek Shift Picker drawer + World Seed control
   const shiftDrawer = document.createElement('div');
   shiftDrawer.className = 'steam-shift-picker hidden';
   shiftDrawer.id = 'shift-select-panel';
 
+  const seedBox = document.createElement('div');
+  seedBox.className = 'steam-seed-row';
+  seedBox.style.cssText = 'display:flex;gap:8px;align-items:center;margin:0 0 12px 0;';
+  seedBox.innerHTML = `
+    <label for="world-seed-input" style="font:500 10px 'IBM Plex Mono',monospace;letter-spacing:0.14em;color:rgba(240,224,196,0.72);white-space:nowrap;">WORLD SEED</label>
+    <input id="world-seed-input" type="text" maxlength="18" value="${DEFAULT_WORLD_SEED}" spellcheck="false" autocomplete="off"
+      style="flex:1;min-width:0;padding:6px 9px;background:rgba(12,17,22,0.72);border:1px solid rgba(235,208,166,0.32);border-radius:3px;color:#fff2d8;font:500 12px 'IBM Plex Mono',monospace;letter-spacing:0.08em;text-transform:uppercase;outline:none;" />
+    <button type="button" id="world-seed-random-btn"
+      style="padding:6px 10px;background:rgba(232,179,109,0.14);border:1px solid rgba(232,179,109,0.45);border-radius:3px;color:#ffdca8;font:500 10px 'IBM Plex Mono',monospace;letter-spacing:0.12em;cursor:pointer;">RANDOM</button>
+  `;
+  const seedInput = seedBox.querySelector('#world-seed-input') as HTMLInputElement;
+  const seedRandBtn = seedBox.querySelector('#world-seed-random-btn') as HTMLButtonElement;
+  seedInput.addEventListener('click', (e) => e.stopPropagation());
+  seedInput.addEventListener('keydown', (e) => e.stopPropagation());
+  bindAudio(seedRandBtn);
+  seedRandBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    seedInput.value = generateRandomSeed();
+  });
+
   const pickerHeader = document.createElement('div');
   pickerHeader.className = 'steam-picker-kicker';
   pickerHeader.textContent = 'SELECT WATCH SHIFT';
-  shiftDrawer.appendChild(pickerHeader);
+  shiftDrawer.append(seedBox, pickerHeader);
 
   const listWrap = document.createElement('div');
   listWrap.className = 'steam-shift-list';
@@ -126,7 +148,9 @@ export function createMainMenu(
     bindAudio(btn);
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      callbacks.onStartShift(id);
+      const chosenSeed = normalizeSeed(seedInput.value);
+      seedInput.value = chosenSeed;
+      callbacks.onStartShift(id, chosenSeed);
     });
     listWrap.appendChild(btn);
   }
@@ -165,7 +189,8 @@ export function createMainMenu(
     if (save && callbacks.onContinueShift) {
       const def = SHIFT_DEFINITIONS[save.shiftId];
       const timeLabel = formatClockFromMinutes(save.inGameMinutes);
-      continueMeta.textContent = `${def.title.toUpperCase()} · ${timeLabel}`;
+      const seedTag = save.worldSeed ? ` · ${save.worldSeed}` : '';
+      continueMeta.textContent = `${def.title.toUpperCase()} · ${timeLabel}${seedTag}`;
       continueBtn.classList.remove('hidden');
     } else {
       continueBtn.classList.add('hidden');
@@ -175,7 +200,7 @@ export function createMainMenu(
     if (rec.bestSeconds > 0 || rec.bestReports > 0) {
       recordLine.textContent = `ENDLESS RECORD · ${formatDuration(rec.bestSeconds)} · ${rec.bestReports} REPORTS`;
     } else {
-      recordLine.textContent = 'AMBRISOFT · BUILD 0.9.0';
+      recordLine.textContent = 'AMBRISOFT · BUILD 0.10.0';
     }
   };
   refreshRecords();
@@ -190,6 +215,7 @@ export function createMainMenu(
       overlay.classList.toggle('hidden', !visible);
     },
     refreshRecords,
+    getSelectedSeed: () => normalizeSeed(seedInput.value),
     dispose() {
       overlay.remove();
     },

@@ -22,6 +22,7 @@ export interface PostProcessingPipeline {
   setBrightness: (brightness: number) => void;
   setQualityTier: (tier: QualityTier) => void;
   setQualityEffectsEnabled: (enabled: boolean) => void;
+  getLastRenderStats: () => { calls: number; triangles: number };
   dispose: () => void;
 }
 
@@ -244,6 +245,9 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
   quadMesh.frustumCulled = false;
   quadScene.add(quadMesh);
 
+  let lastSceneCalls = 0;
+  let lastSceneTris = 0;
+
   return {
     render(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
       uniforms.uCameraNear.value = camera.near;
@@ -253,6 +257,8 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
       renderer.setRenderTarget(rt);
       renderer.clear(true, true, false);
       renderer.render(scene, camera);
+      lastSceneCalls = renderer.info.render.calls;
+      lastSceneTris = renderer.info.render.triangles;
 
       if (bloomEnabled) {
         bloomPass.render(renderer, rt, rt, 0, false);
@@ -260,6 +266,9 @@ export function createPostProcessing(renderer: THREE.WebGLRenderer): PostProcess
 
       renderer.setRenderTarget(null);
       renderer.render(quadScene, quadCamera);
+    },
+    getLastRenderStats() {
+      return { calls: lastSceneCalls, triangles: lastSceneTris };
     },
     setSize(_width: number, _height: number) {
       renderer.getDrawingBufferSize(size);

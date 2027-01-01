@@ -14,6 +14,7 @@ export interface SummaryStats {
 export interface GameOverlaysController {
   isAnyOpen: () => boolean;
   isPauseOpen: () => boolean;
+  setSeedLabel: (seed: string) => void;
   showPause: () => void;
   hidePause: () => void;
   showSummary: (stats: SummaryStats) => void;
@@ -27,6 +28,7 @@ export function createGameOverlays(
   callbacks: {
     onResume: () => void;
     onSaveGame: () => void;
+    onUnstuck?: () => void;
     onOpenSettings: () => void;
     onRestart: () => void;
     onNextShift: () => void;
@@ -44,16 +46,17 @@ export function createGameOverlays(
   pauseWrap.id = 'pause-overlay';
   pauseWrap.innerHTML = `
     <div class="status-card">
-      <div class="modal-kicker">RIDGE 9 • SHIFT PAUSED</div>
+      <div class="modal-kicker">RIDGE 9 • SHIFT PAUSED · <span id="pause-seed-badge">SEED: RIDGE9</span></div>
       <div class="modal-title" style="margin-bottom:14px;">PAUSED</div>
       <div class="pause-controls-list">
         <span>WASD</span> Move &nbsp;·&nbsp; <span>SHIFT</span> Sprint &nbsp;·&nbsp; <span>C</span> Crouch &nbsp;·&nbsp; <span>SPACE</span> Jump<br/>
         <span>RMB</span> Binoculars &nbsp;·&nbsp; <span>T</span> Thermal &nbsp;·&nbsp; <span>F</span> Searchlight<br/>
-        <span>R</span> Radio &nbsp;·&nbsp; <span>M</span> Topo Map &nbsp;·&nbsp; <span>E</span> Interact
+        <span>R</span> Radio &nbsp;·&nbsp; <span>M</span> World Map &nbsp;·&nbsp; <span>E</span> Interact
       </div>
       <div class="status-btn-stack">
         <button type="button" class="entry-btn" id="pause-resume-btn">Resume</button>
         <button type="button" class="secondary-btn pause-save-btn" id="pause-save-btn">Save Game</button>
+        <button type="button" class="secondary-btn" id="pause-unstuck-btn">Unstuck — Return to Tower</button>
         <button type="button" class="secondary-btn" id="pause-settings-btn">Settings</button>
         <button type="button" class="secondary-btn" id="pause-restart-btn">Restart Shift</button>
         <button type="button" class="secondary-btn" id="pause-menu-btn">Main Menu</button>
@@ -86,10 +89,12 @@ export function createGameOverlays(
   };
   wirePauseBtn('#pause-resume-btn', callbacks.onResume);
   wirePauseBtn('#pause-save-btn', callbacks.onSaveGame);
+  wirePauseBtn('#pause-unstuck-btn', () => callbacks.onUnstuck?.());
   wirePauseBtn('#pause-settings-btn', callbacks.onOpenSettings);
   wirePauseBtn('#pause-restart-btn', callbacks.onRestart);
   wirePauseBtn('#pause-menu-btn', callbacks.onReturnMenu);
   wirePauseBtn('#pause-quit-btn', () => callbacks.onQuitDesktop?.());
+  const pauseSeedBadge = pauseWrap.querySelector('#pause-seed-badge') as HTMLElement | null;
 
   let pauseOpen = false;
   let endOpen = false;
@@ -195,6 +200,9 @@ export function createGameOverlays(
   return {
     isAnyOpen: () => pauseOpen || endOpen,
     isPauseOpen: () => pauseOpen,
+    setSeedLabel(seed: string) {
+      if (pauseSeedBadge) pauseSeedBadge.textContent = `SEED: ${seed}`;
+    },
     showPause,
     hidePause,
     showSummary,

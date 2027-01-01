@@ -4,6 +4,7 @@ import type { ShiftId } from './shiftClock';
 export interface SaveGameData {
   version: 1;
   savedAt: string;
+  worldSeed?: string;
   shiftId: ShiftId;
   elapsedSeconds: number;
   inGameMinutes: number;

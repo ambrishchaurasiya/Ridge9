@@ -1,0 +1,1116 @@
+/**
+ * Ridge 9 — Deterministic Chunk-Streaming Procedural World Manager (4km x 4km)
+ *
+ * Streams 256m x 256m chunks around the camera/player outside the guaranteed ±512m
+ * core Ridge 9 basin, with:
+ * - Max 1 chunk built per frame (zero hitching!)
+ * - Proper GPU .dispose() and SpatialColliderGrid chunk register/unregister on unload
+ * - 2K CC0 biome PBR splatting (snow, swamp mud, desert sand, forest floor, cliff rock)
+ * - Global animated ocean plane masked outside the inner core basin
+ * - Instanced biome flora + CC0 glTF props obeying strict slope & underwater rules
+ * - Deterministic Abandoned Frontier Timber Towns, Coastal Lighthouses (sweeping beam!),
+ *   and Scattered Ranger Camps with foundations embedded past minY - 0.8m.
+ */
+
+import * as THREE from 'three';
+import type { LoadedCC0Assets, ModelSlotName } from '../engine/assetLoader';
+import { createProceduralFlameMaterial } from '../shaders/flameShader';
+import {
+  CHUNK_SIZE,
+  OUTER_WORLD_HALF,
+  SEA_LEVEL,
+  getBiomeAt,
+  getBiomeColorRGB,
+  getWorldHeight,
+  getWorldNormal,
+  getWorldPois,
+  queryPassCorridor,
+  sampleBiomeFields,
+  type BiomeId,
+  type WorldPoi,
+} from './biomes';
+import type { SpatialColliderGrid } from './colliders';
+import { lerp } from './noise';
+import { createChunkRng, onWorldSeedChange } from './seed';
+
+export interface ChunkStats {
+  loadedChunks: number;
+  queuedChunks: number;
+  ringRadius: number;
+  townsBuilt: number;
+  lighthousesBuilt: number;
+  campsBuilt: number;
+}
+
+export interface ChunkManagerBundle {
+  group: THREE.Group;
+  oceanMesh: THREE.Mesh;
+  update: (
+    dt: number,
+    elapsedTime: number,
+    focusPos: THREE.Vector3,
+    colliderGrid: SpatialColliderGrid,
+    sunDir: THREE.Vector3,
+    fogColor: THREE.Color,
+    fogDensity: number,
+    isNight: boolean,
+  ) => void;
+  setRingRadius: (rings: number) => void;
+  rebuildForNewSeed: (colliderGrid: SpatialColliderGrid) => void;
+  getStats: () => ChunkStats;
+  dispose: (colliderGrid?: SpatialColliderGrid) => void;
+}
+
+interface LoadedChunk {
+  id: string;
+  cx: number;
+  cz: number;
+  group: THREE.Group;
+  geometries: THREE.BufferGeometry[];
+  materials: THREE.Material[];
+  sweepingBeams: THREE.Object3D[];
+  flameMats: THREE.ShaderMaterial[];
+  hasTown: boolean;
+  hasLighthouse: boolean;
+  hasCamp: boolean;
+}
+
+const CORE_HALF = 512; // Inner 4x4 chunks ([-512..512]) owned by Ridge 9 ValleyTerrain
+const CHUNK_SEGS = 24;
+
+function chunkKey(cx: number, cz: number): string {
+  return `${cx},${cz}`;
+}
+
+function isCoreChunk(cx: number, cz: number): boolean {
+  return cx >= -2 && cx <= 1 && cz >= -2 && cz <= 1;
+}
+
+function makePineTrunkGeo(): THREE.BufferGeometry {
+  const g = new THREE.CylinderGeometry(0.14, 0.34, 6.2, 6);
+  g.translate(0, 3.1, 0);
+  return g;
+}
+
+function makePineCrownGeo(): THREE.BufferGeometry {
+  // Stacked 3-tier tapered conifer silhouette (merged into 1 BufferGeometry for instancing)
+  const tiers: THREE.BufferGeometry[] = [];
+  const specs = [
+    { r: 2.35, h: 4.8, y: 4.6 },
+    { r: 1.85, h: 4.4, y: 7.4 },
+    { r: 1.15, h: 3.8, y: 10.0 },
+  ];
+  let totalVerts = 0;
+  for (const s of specs) {
+    const c = new THREE.ConeGeometry(s.r, s.h, 7);
+    c.translate(0, s.y, 0);
+    const nonIdx = c.toNonIndexed();
+    c.dispose();
+    tiers.push(nonIdx);
+    totalVerts += nonIdx.attributes.position.count;
+  }
+  const merged = new THREE.BufferGeometry();
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  let offset = 0;
+  for (const t of tiers) {
+    const tp = t.attributes.position.array as Float32Array;
+    const tn = t.attributes.normal.array as Float32Array;
+    pos.set(tp, offset);
+    norm.set(tn, offset);
+    offset += tp.length;
+    t.dispose();
+  }
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  return merged;
+}
+
+function makeSwampSnagGeo(): THREE.BufferGeometry {
+  const g = new THREE.CylinderGeometry(0.09, 0.36, 7.6, 5);
+  g.translate(0, 3.8, 0);
+  return g;
+}
+
+function makeBoulderGeo(): THREE.BufferGeometry {
+  const g = new THREE.DodecahedronGeometry(1.0, 0);
+  const p = g.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const vx = p.getX(i);
+    const vy = p.getY(i);
+    const vz = p.getZ(i);
+    const s = 0.82 + 0.28 * Math.sin(vx * 3.1 + vz * 2.4);
+    p.setXYZ(i, vx * s * 1.15, vy * s * 0.78, vz * s * 1.05);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+/**
+ * Sample terrain min/max across a box footprint so every procedural building
+ * embeds firmly below `minY - 0.8m` (zero floating downhill corners!).
+ */
+function sampleBoxMinY(cx: number, cz: number, hw: number, hd: number, rotY = 0): { centerY: number; minY: number } {
+  const c = Math.cos(rotY);
+  const s = Math.sin(rotY);
+  const cy = getWorldHeight(cx, cz);
+  let minY = cy;
+  for (const [lx, lz] of [[-hw, -hd], [hw, -hd], [-hw, hd], [hw, hd]]) {
+    const wx = cx + lx * c + lz * s;
+    const wz = cz - lx * s + lz * c;
+    const hy = getWorldHeight(wx, wz);
+    if (hy < minY) minY = hy;
+  }
+  return { centerY: cy, minY };
+}
+
+function createGlobalOceanMesh(): { mesh: THREE.Mesh; material: THREE.ShaderMaterial } {
+  const geo = new THREE.PlaneGeometry(OUTER_WORLD_HALF * 2.8, OUTER_WORLD_HALF * 2.8, 96, 96);
+  geo.rotateX(-Math.PI / 2);
+
+  const material = new THREE.ShaderMaterial({
+    name: 'Ridge9GlobalOcean',
+    transparent: true,
+    depthWrite: true,
+    uniforms: {
+      uTime: { value: 0 },
+      uSunDir: { value: new THREE.Vector3(-0.7, 0.25, -0.6).normalize() },
+      uFogColor: { value: new THREE.Color(0x9bb2c2) },
+      uFogDensity: { value: 0.0007 },
+      uIsNight: { value: 0.0 },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      varying vec3 vWorldPos;
+      varying float vWave;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        float w1 = sin(wp.x * 0.055 + uTime * 1.15) * cos(wp.z * 0.048 + uTime * 0.85);
+        float w2 = sin((wp.x * 0.11 - wp.z * 0.09) + uTime * 1.75) * 0.45;
+        float w = (w1 + w2) * 0.26;
+        wp.y += w;
+        vWorldPos = wp.xyz;
+        vWave = w;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      uniform float uIsNight;
+      varying vec3 vWorldPos;
+      varying float vWave;
+
+      void main() {
+        // Mask strictly outside the inner Ridge 9 core hub so CentralLake is never overlapped
+        float maxAxis = max(abs(vWorldPos.x), abs(vWorldPos.z));
+        if (maxAxis < 525.0) discard;
+
+        vec3 N = normalize(vec3(
+          -cos(vWorldPos.x * 0.08 + uTime * 1.4) * 0.14,
+          1.0,
+          -sin(vWorldPos.z * 0.075 + uTime * 1.2) * 0.14
+        ));
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float ndotv = max(0.0, dot(N, V));
+        float fresnel = pow(1.0 - ndotv, 3.2);
+
+        vec3 deepCol = mix(vec3(0.04, 0.13, 0.21), vec3(0.015, 0.04, 0.08), uIsNight);
+        vec3 skyRefl = mix(uFogColor * 1.08, vec3(0.14, 0.22, 0.36), uIsNight * 0.65);
+        vec3 col = mix(deepCol, skyRefl, clamp(fresnel * 0.92 + 0.08, 0.0, 1.0));
+
+        vec3 H = normalize(normalize(uSunDir) + V);
+        float spec = pow(max(0.0, dot(N, H)), 96.0);
+        vec3 specCol = mix(vec3(1.0, 0.86, 0.66), vec3(0.75, 0.88, 1.0), uIsNight);
+        col += specCol * spec * mix(0.85, 0.45, uIsNight);
+
+        // Subtle crest foam glint
+        float foam = smoothstep(0.24, 0.36, vWave);
+        col = mix(col, mix(vec3(0.82, 0.89, 0.93), vec3(0.35, 0.44, 0.55), uIsNight), foam * 0.32);
+
+        float dist = length(cameraPosition - vWorldPos);
+        float fogAmt = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
+        col = mix(col, uFogColor, clamp(fogAmt, 0.0, 1.0));
+
+        float alpha = smoothstep(525.0, 560.0, maxAxis) * 0.94;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.name = 'GlobalProceduralOcean';
+  mesh.position.set(0, SEA_LEVEL, 0);
+  mesh.renderOrder = 1;
+  mesh.frustumCulled = false;
+  return { mesh, material };
+}
+
+/** Extracts first MeshStandardMaterial texture info from a CC0 glTF slot for instancing */
+function buildMiniGlbClone(assets: LoadedCC0Assets, slot: ModelSlotName, targetH: number): THREE.Group | null {
+  const gltf = assets.models[slot];
+  if (!gltf) return null;
+  const clone = gltf.scene.clone(true);
+  clone.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(clone);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+  const maxDim = Math.max(size.y, 0.001);
+  const scale = targetH / maxDim;
+  clone.scale.setScalar(scale);
+  clone.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+  const wrapper = new THREE.Group();
+  wrapper.add(clone);
+  wrapper.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.castShadow = false;
+      o.receiveShadow = true;
+    }
+  });
+  return wrapper;
+}
+
+export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBundle {
+  const group = new THREE.Group();
+  group.name = 'ChunkStreamingWorld';
+
+  const { mesh: oceanMesh, material: oceanMat } = createGlobalOceanMesh();
+  group.add(oceanMesh);
+
+  // Shared geometry prototypes for ultra-cheap InstancedMesh batches per chunk
+  const trunkGeo = makePineTrunkGeo();
+  const crownGeo = makePineCrownGeo();
+  const snagGeo = makeSwampSnagGeo();
+  const boulderGeo = makeBoulderGeo();
+
+  // Shared PBR materials upgraded with real 2K CC0 textures!
+  const sidingTex = cc0Assets.textures.cabin_siding;
+  const plankTex = cc0Assets.textures.wood_planks;
+  const metalTex = cc0Assets.textures.corrugated_metal;
+  const stoneTex = cc0Assets.textures.concrete_stone;
+  const barkTex = cc0Assets.textures.pine_bark;
+  const cliffTex = cc0Assets.textures.cliff_rock;
+  const forestTex = cc0Assets.textures.forest_floor;
+  const snowTex = cc0Assets.textures.snow_ground;
+  const swampTex = cc0Assets.textures.swamp_mud;
+  const desertTex = cc0Assets.textures.desert_sand;
+
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: 0x6b523d,
+    map: barkTex?.map ?? null,
+    normalMap: barkTex?.normalMap ?? null,
+    roughnessMap: barkTex?.roughnessMap ?? null,
+    roughness: 0.94,
+  });
+  const pineCrownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, flatShading: true });
+  const snagMat = new THREE.MeshStandardMaterial({ color: 0x3b3831, roughness: 0.96, flatShading: true });
+  const boulderMat = new THREE.MeshStandardMaterial({
+    color: 0x7b7a75,
+    map: cliffTex?.map ?? null,
+    normalMap: cliffTex?.normalMap ?? null,
+    roughnessMap: cliffTex?.roughnessMap ?? null,
+    roughness: 0.92,
+  });
+  const sidingMat = new THREE.MeshStandardMaterial({
+    color: 0xa6896d,
+    map: sidingTex?.map ?? null,
+    normalMap: sidingTex?.normalMap ?? null,
+    roughnessMap: sidingTex?.roughnessMap ?? null,
+    roughness: 0.88,
+  });
+  const plankMat = new THREE.MeshStandardMaterial({
+    color: 0x8d6e50,
+    map: plankTex?.map ?? null,
+    normalMap: plankTex?.normalMap ?? null,
+    roughnessMap: plankTex?.roughnessMap ?? null,
+    roughness: 0.86,
+  });
+  const roofMat = new THREE.MeshStandardMaterial({
+    color: 0x6b6058,
+    map: metalTex?.map ?? null,
+    normalMap: metalTex?.normalMap ?? null,
+    roughnessMap: metalTex?.roughnessMap ?? null,
+    roughness: 0.72,
+    metalness: 0.35,
+  });
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: 0x8b8a84,
+    map: stoneTex?.map ?? null,
+    normalMap: stoneTex?.normalMap ?? null,
+    roughnessMap: stoneTex?.roughnessMap ?? null,
+    roughness: 0.90,
+  });
+  const lhStripeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xd9d4c7, roughness: 0.78 });
+  const lhStripeRedMat = new THREE.MeshStandardMaterial({ color: 0x9c382c, roughness: 0.78 });
+  const darkWindowMat = new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.25, metalness: 0.4 });
+  const warmGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.45, 0.55) });
+  const beamMat = new THREE.ShaderMaterial({
+    name: 'LighthouseVolumetricBeam',
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uOpacity: { value: 0.22 },
+      uColor: { value: new THREE.Color(1.0, 0.86, 0.58) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewPos;
+      void main() {
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mv.xyz;
+        vNormalV = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uOpacity;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewPos;
+      void main() {
+        // vUv.y = 1.0 at lens apex, 0.0 at far cone end
+        float along = vUv.y;
+        float distFade = pow(clamp(along, 0.0, 1.0), 1.65) * (1.0 - smoothstep(0.92, 1.0, along));
+        float rim = abs(dot(normalize(vNormalV), normalize(vViewPos)));
+        float edgeFade = pow(rim, 1.9);
+        float a = distFade * edgeFade * uOpacity;
+        if (a < 0.002) discard;
+        gl_FragColor = vec4(uColor, a);
+      }
+    `,
+  });
+
+  // Shared 2K CC0 biome terrain material blended cleanly by vertex colors (real texture grain + biome color!)
+  const terrainBaseMap = forestTex?.map ?? snowTex?.map ?? desertTex?.map ?? null;
+  const terrainNormalMap = cliffTex?.normalMap ?? swampTex?.normalMap ?? null;
+  const terrainRoughMap = forestTex?.roughnessMap ?? null;
+  const chunkTerrainMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: terrainBaseMap,
+    normalMap: terrainNormalMap,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: terrainRoughMap,
+    roughness: 0.94,
+    metalness: 0.02,
+    color: 0xf4f2ee,
+  });
+  // Boost tint separation so snow stays crisp white, desert ochre, swamp dark olive-teal!
+  if (terrainBaseMap) {
+    chunkTerrainMat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        /* glsl */ `
+        #ifdef USE_MAP
+          vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+          // Soft luminance modulation keeps 2K real micro-detail WITHOUT muddying snow/desert/swamp colors!
+          float texLum = dot(sampledDiffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+          diffuseColor.rgb *= mix(0.76, 1.24, clamp(texLum * 1.45, 0.0, 1.0));
+        #endif
+        `,
+      );
+    };
+    chunkTerrainMat.customProgramCacheKey = () => 'ridge9-outer-chunk-2k-biome-v1';
+  }
+
+  let ringRadius = 3;
+  const loaded = new Map<string, LoadedChunk>();
+  let queue: Array<{ cx: number; cz: number; distSq: number }> = [];
+  let lastCenterCx = 9999;
+  let lastCenterCz = 9999;
+  let lastIsNight = false;
+
+  // Hoisted scratch objects (zero per-frame GC allocations!)
+  const tmpMat4 = new THREE.Matrix4();
+  const tmpPos = new THREE.Vector3();
+  const tmpQuat = new THREE.Quaternion();
+  const tmpScale = new THREE.Vector3();
+  const tmpEuler = new THREE.Euler();
+  const tmpNormal = new THREE.Vector3();
+  const tmpColor = new THREE.Color();
+  const rgbOut: [number, number, number] = [0, 0, 0];
+
+  function buildFrontierTown(
+    poi: WorldPoi,
+    chunk: LoadedChunk,
+    colliderGrid: SpatialColliderGrid,
+  ): void {
+    const rng = createChunkRng(Math.round(poi.x), Math.round(poi.z), 777);
+    const townGroup = new THREE.Group();
+    townGroup.name = `FrontierTown_${poi.id}`;
+    townGroup.position.set(poi.x, 0, poi.z);
+    chunk.group.add(townGroup);
+
+    const dirX = Math.sin(poi.rotY);
+    const dirZ = Math.cos(poi.rotY);
+    const perpX = Math.cos(poi.rotY);
+    const perpZ = -Math.sin(poi.rotY);
+
+    // 5-6 weathered gabled timber buildings flanking a wide dirt main street
+    const buildingSlots = [
+      { along: -24, side: -14, w: 9.5, d: 7.4, h: 5.0 },
+      { along: -6, side: -15, w: 10.5, d: 8.2, h: 5.6 },
+      { along: 14, side: -14.5, w: 8.8, d: 7.0, h: 4.8 },
+      { along: -20, side: 14.5, w: 10.0, d: 7.8, h: 5.2 },
+      { along: 0, side: 14.5, w: 11.0, d: 8.0, h: 6.2 },
+      { along: 22, side: 14.0, w: 8.5, d: 7.2, h: 4.6 },
+    ];
+
+    for (const b of buildingSlots) {
+      const bx = poi.x + dirX * b.along + perpX * b.side;
+      const bz = poi.z + dirZ * b.along + perpZ * b.side;
+      const rotY = poi.rotY + (b.side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+      const fp = sampleBoxMinY(bx, bz, b.w * 0.5, b.d * 0.5, rotY);
+      if (fp.minY < SEA_LEVEL + 0.8) continue; // Strict zero underwater rule!
+
+      // Foundation buried past minY - 0.9m
+      const foundTop = fp.centerY + 0.45;
+      const foundBot = fp.minY - 0.9;
+      const foundH = Math.max(1.2, foundTop - foundBot);
+      const fGeo = new THREE.BoxGeometry(b.w + 0.4, foundH, b.d + 0.4);
+      chunk.geometries.push(fGeo);
+      const fMesh = new THREE.Mesh(fGeo, stoneMat);
+      fMesh.position.set(bx - poi.x, foundBot + foundH * 0.5, bz - poi.z);
+      fMesh.rotation.y = rotY;
+      fMesh.receiveShadow = true;
+      townGroup.add(fMesh);
+
+      // Main timber cabin box + world-space collider
+      const bodyGeo = new THREE.BoxGeometry(b.w, b.h, b.d);
+      chunk.geometries.push(bodyGeo);
+      const bMesh = new THREE.Mesh(bodyGeo, sidingMat);
+      bMesh.position.set(bx - poi.x, foundTop + b.h * 0.5, bz - poi.z);
+      bMesh.rotation.y = rotY;
+      bMesh.castShadow = false;
+      bMesh.receiveShadow = true;
+      townGroup.add(bMesh);
+      const cc = Math.abs(Math.cos(rotY));
+      const ss = Math.abs(Math.sin(rotY));
+      const ex = (b.w * 0.5) * cc + (b.d * 0.5) * ss;
+      const ez = (b.w * 0.5) * ss + (b.d * 0.5) * cc;
+      colliderGrid.addBox(bx - ex, bx + ex, bz - ez, bz + ez, chunk.id);
+
+      // Overhanging pitched corrugated metal roof
+      const roofGeo = new THREE.ConeGeometry(Math.hypot(b.w, b.d) * 0.56, 2.5, 4);
+      roofGeo.rotateY(Math.PI * 0.25);
+      chunk.geometries.push(roofGeo);
+      const rMesh = new THREE.Mesh(roofGeo, roofMat);
+      rMesh.position.set(bx - poi.x, foundTop + b.h + 1.15, bz - poi.z);
+      rMesh.rotation.y = rotY;
+      rMesh.scale.set(b.w / Math.hypot(b.w, b.d) * 1.48, 1.0, b.d / Math.hypot(b.w, b.d) * 1.48);
+      townGroup.add(rMesh);
+
+      // Wooden front porch awning & broken dark windows
+      const awningGeo = new THREE.BoxGeometry(b.w * 0.85, 0.16, 2.2);
+      chunk.geometries.push(awningGeo);
+      const porchX = bx - poi.x + Math.sin(rotY) * (b.d * 0.5 + 1.0);
+      const porchZ = bz - poi.z + Math.cos(rotY) * (b.d * 0.5 + 1.0);
+      const awn = new THREE.Mesh(awningGeo, plankMat);
+      awn.position.set(porchX, foundTop + 2.8, porchZ);
+      awn.rotation.y = rotY;
+      townGroup.add(awn);
+
+      const winGeo = new THREE.PlaneGeometry(1.15, 1.35);
+      chunk.geometries.push(winGeo);
+      const isLit = rng() > 0.72;
+      for (const wxOff of [-2.2, 2.2]) {
+        const wm = new THREE.Mesh(winGeo, isLit && wxOff > 0 ? warmGlowMat : darkWindowMat);
+        wm.position.set(
+          bx - poi.x + Math.sin(rotY) * (b.d * 0.5 + 0.04) + Math.cos(rotY) * wxOff,
+          foundTop + 1.9,
+          bz - poi.z + Math.cos(rotY) * (b.d * 0.5 + 0.04) - Math.sin(rotY) * wxOff,
+        );
+        wm.rotation.y = rotY;
+        townGroup.add(wm);
+      }
+
+      // Porch lantern on select buildings
+      if (isLit) {
+        const lx = bx - poi.x + Math.sin(rotY) * (b.d * 0.5 + 1.8);
+        const lz = bz - poi.z + Math.cos(rotY) * (b.d * 0.5 + 1.8);
+        const lGeo = new THREE.SphereGeometry(0.16, 8, 6);
+        chunk.geometries.push(lGeo);
+        const bulb = new THREE.Mesh(lGeo, warmGlowMat);
+        bulb.position.set(lx, foundTop + 2.45, lz);
+        townGroup.add(bulb);
+      }
+    }
+
+    // Old Frontier Water Tower at end of main street
+    const wtx = poi.x + dirX * 32;
+    const wtz = poi.z + dirZ * 32;
+    const wtBase = sampleBoxMinY(wtx, wtz, 3.2, 3.2);
+    if (wtBase.minY >= SEA_LEVEL + 0.8) {
+      const legH = 10.5 + (wtBase.centerY - wtBase.minY);
+      const legGeo = new THREE.CylinderGeometry(0.24, 0.28, legH, 6);
+      chunk.geometries.push(legGeo);
+      for (const [lx, lz] of [[-2.0, -2.0], [2.0, -2.0], [-2.0, 2.0], [2.0, 2.0]]) {
+        const leg = new THREE.Mesh(legGeo, plankMat);
+        leg.position.set(wtx - poi.x + lx, wtBase.minY - 0.6 + legH * 0.5, wtz - poi.z + lz);
+        townGroup.add(leg);
+      }
+      const tankGeo = new THREE.CylinderGeometry(2.8, 2.8, 4.8, 12);
+      const capGeo = new THREE.ConeGeometry(3.2, 1.8, 12);
+      chunk.geometries.push(tankGeo, capGeo);
+      const tank = new THREE.Mesh(tankGeo, sidingMat);
+      tank.position.set(wtx - poi.x, wtBase.centerY + 11.4, wtz - poi.z);
+      const cap = new THREE.Mesh(capGeo, roofMat);
+      cap.position.set(wtx - poi.x, wtBase.centerY + 14.6, wtz - poi.z);
+      townGroup.add(tank, cap);
+      colliderGrid.addCircle(wtx, wtz, 2.8, chunk.id);
+    }
+
+    // Street clutter using real CC0 glTF props
+    const townPropSlots: ModelSlotName[] = ['wooden_crate', 'barrel', 'wooden_crate_b', 'barrel_b', 'painted_bench', 'picnic_table', 'barrel_stove'];
+    for (let i = 0; i < 10; i++) {
+      const along = -28 + rng() * 56;
+      const side = (rng() > 0.5 ? 1 : -1) * (5.5 + rng() * 4.5);
+      const px = poi.x + dirX * along + perpX * side;
+      const pz = poi.z + dirZ * along + perpZ * side;
+      const py = getWorldHeight(px, pz);
+      if (py < SEA_LEVEL + 0.8) continue;
+      const slot = townPropSlots[Math.floor(rng() * townPropSlots.length)];
+      const h = slot === 'picnic_table' ? 0.85 : slot === 'painted_bench' ? 0.88 : slot === 'barrel_stove' ? 1.05 : 0.92;
+      const prop = buildMiniGlbClone(cc0Assets, slot, h);
+      if (prop) {
+        prop.position.set(px - poi.x, py - 0.04, pz - poi.z);
+        prop.rotation.y = rng() * Math.PI * 2;
+        townGroup.add(prop);
+        colliderGrid.addCircle(px, pz, 0.55, chunk.id);
+      }
+    }
+
+    // Split-rail wooden fences along town entry
+    const postGeo = new THREE.BoxGeometry(0.18, 1.4, 0.18);
+    const railGeo = new THREE.BoxGeometry(3.8, 0.12, 0.10);
+    chunk.geometries.push(postGeo, railGeo);
+    for (const side of [-1, 1]) {
+      for (let i = -2; i <= 2; i++) {
+        const fx = poi.x + dirX * (i * 4.0) + perpX * (side * 8.6);
+        const fz = poi.z + dirZ * (i * 4.0) + perpZ * (side * 8.6);
+        const fy = getWorldHeight(fx, fz);
+        if (fy < SEA_LEVEL + 0.8) continue;
+        const post = new THREE.Mesh(postGeo, plankMat);
+        post.position.set(fx - poi.x, fy + 0.55, fz - poi.z);
+        townGroup.add(post);
+        if (i < 2) {
+          const rail = new THREE.Mesh(railGeo, plankMat);
+          rail.position.set(fx - poi.x + dirX * 2.0, fy + 0.85, fz - poi.z + dirZ * 2.0);
+          rail.rotation.y = Math.PI * 0.5 - poi.rotY;
+          townGroup.add(rail);
+        }
+      }
+    }
+
+    chunk.hasTown = true;
+  }
+
+  function buildCoastalLighthouse(
+    poi: WorldPoi,
+    chunk: LoadedChunk,
+    colliderGrid: SpatialColliderGrid,
+  ): void {
+    const lhGroup = new THREE.Group();
+    lhGroup.name = `Lighthouse_${poi.id}`;
+    const fp = sampleBoxMinY(poi.x, poi.z, 5.2, 5.2);
+    lhGroup.position.set(poi.x, 0, poi.z);
+    chunk.group.add(lhGroup);
+
+    const baseTop = Math.max(SEA_LEVEL + 3.0, fp.centerY + 0.6);
+    const baseBot = fp.minY - 1.5;
+    const baseH = Math.max(2.6, baseTop - baseBot);
+
+    const plinthGeo = new THREE.CylinderGeometry(5.6, 6.4, baseH, 12);
+    chunk.geometries.push(plinthGeo);
+    const plinth = new THREE.Mesh(plinthGeo, stoneMat);
+    plinth.position.set(0, baseBot + baseH * 0.5, 0);
+    plinth.receiveShadow = true;
+    lhGroup.add(plinth);
+    colliderGrid.addCircle(poi.x, poi.z, 4.4, chunk.id);
+
+    // Tall banded lighthouse tower (white/red weathered masonry)
+    const bands = 4;
+    const bandH = 6.0;
+    for (let i = 0; i < bands; i++) {
+      const rBot = lerp(3.4, 2.05, i / bands);
+      const rTop = lerp(3.4, 2.05, (i + 1) / bands);
+      const bg = new THREE.CylinderGeometry(rTop, rBot, bandH, 14);
+      chunk.geometries.push(bg);
+      const bm = new THREE.Mesh(bg, i % 2 === 0 ? lhStripeWhiteMat : lhStripeRedMat);
+      bm.position.set(0, baseTop + bandH * 0.5 + i * bandH, 0);
+      bm.castShadow = true;
+      bm.receiveShadow = true;
+      lhGroup.add(bm);
+    }
+
+    const lanternY = baseTop + bands * bandH;
+    // Observation gallery catwalk + lantern dome
+    const deckGeo = new THREE.CylinderGeometry(2.9, 2.5, 0.45, 16);
+    const domeGeo = new THREE.SphereGeometry(2.0, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.5);
+    const lensGeo = new THREE.CylinderGeometry(1.15, 1.15, 2.2, 12);
+    chunk.geometries.push(deckGeo, domeGeo, lensGeo);
+    const deck = new THREE.Mesh(deckGeo, roofMat);
+    deck.position.set(0, lanternY + 0.2, 0);
+    const lens = new THREE.Mesh(lensGeo, warmGlowMat);
+    lens.position.set(0, lanternY + 1.5, 0);
+    const dome = new THREE.Mesh(domeGeo, roofMat);
+    dome.position.set(0, lanternY + 2.6, 0);
+    lhGroup.add(deck, lens, dome);
+
+    // Sweeping HDR volumetric beacon beam!
+    const beamPivot = new THREE.Group();
+    beamPivot.position.set(0, lanternY + 1.5, 0);
+    const coneGeo = new THREE.ConeGeometry(16, 130, 16, 1, true);
+    coneGeo.rotateX(Math.PI * 0.5);
+    coneGeo.translate(0, 0, 65);
+    chunk.geometries.push(coneGeo);
+    const beamA = new THREE.Mesh(coneGeo, beamMat);
+    const beamB = new THREE.Mesh(coneGeo, beamMat);
+    beamB.rotation.y = Math.PI;
+    beamPivot.add(beamA, beamB);
+    lhGroup.add(beamPivot);
+    chunk.sweepingBeams.push(beamPivot);
+
+    // Keeper's cottage adjacent on dry side
+    const kx = -(poi.seaDirX ?? 1) * 10.5;
+    const kz = -(poi.seaDirZ ?? 0) * 10.5;
+    const kfp = sampleBoxMinY(poi.x + kx, poi.z + kz, 3.6, 2.8);
+    if (kfp.minY >= SEA_LEVEL + 0.8) {
+      const kTop = kfp.centerY + 0.3;
+      const kH = Math.max(1.2, kTop - (kfp.minY - 0.9));
+      const kfGeo = new THREE.BoxGeometry(7.2, kH, 5.6);
+      const kbGeo = new THREE.BoxGeometry(6.8, 3.4, 5.2);
+      const krGeo = new THREE.ConeGeometry(4.8, 2.1, 4);
+      krGeo.rotateY(Math.PI * 0.25);
+      chunk.geometries.push(kfGeo, kbGeo, krGeo);
+      const kf = new THREE.Mesh(kfGeo, stoneMat);
+      kf.position.set(kx, kfp.minY - 0.9 + kH * 0.5, kz);
+      const kb = new THREE.Mesh(kbGeo, sidingMat);
+      kb.position.set(kx, kTop + 1.7, kz);
+      const kr = new THREE.Mesh(krGeo, roofMat);
+      kr.position.set(kx, kTop + 4.35, kz);
+      kr.scale.set(1.18, 1.0, 0.92);
+      lhGroup.add(kf, kb, kr);
+      colliderGrid.addBox(poi.x + kx - 3.6, poi.x + kx + 3.6, poi.z + kz - 2.8, poi.z + kz + 2.8, chunk.id);
+    }
+
+    // CC0 coastal props
+    const b1 = buildMiniGlbClone(cc0Assets, 'barrel', 0.95);
+    if (b1) {
+      b1.position.set(5.4, baseTop - 0.05, 1.2);
+      lhGroup.add(b1);
+    }
+    chunk.hasLighthouse = true;
+  }
+
+  function buildRangerCamp(
+    poi: WorldPoi,
+    chunk: LoadedChunk,
+    colliderGrid: SpatialColliderGrid,
+  ): void {
+    const campGroup = new THREE.Group();
+    campGroup.name = `RangerCamp_${poi.id}`;
+    const gy = getWorldHeight(poi.x, poi.z);
+    if (gy < SEA_LEVEL + 0.8) return;
+    campGroup.position.set(poi.x, 0, poi.z);
+    chunk.group.add(campGroup);
+
+    // Stone campfire ring + realistic procedural flame!
+    const rockGeo = new THREE.DodecahedronGeometry(0.28, 0);
+    chunk.geometries.push(rockGeo);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const r = new THREE.Mesh(rockGeo, stoneMat);
+      r.position.set(Math.cos(a) * 0.85, gy + 0.12, Math.sin(a) * 0.85);
+      campGroup.add(r);
+    }
+    const flameGeo = new THREE.ConeGeometry(0.28, 0.95, 8, 1, true);
+    chunk.geometries.push(flameGeo);
+    const flameMat = createProceduralFlameMaterial();
+    chunk.flameMats.push(flameMat);
+    chunk.materials.push(flameMat);
+    const flame = new THREE.Mesh(flameGeo, flameMat);
+    flame.position.set(0, gy + 0.45, 0);
+    campGroup.add(flame);
+
+    // Warm campfire point light (short range so zero bleed!)
+    const fLight = new THREE.PointLight(0xff9b42, 3.2, 16, 1.8);
+    fLight.position.set(0, gy + 1.15, 0);
+    campGroup.add(fLight);
+
+    // Simple weathered timber lean-to / ranger tent
+    const tentGeo = new THREE.ConeGeometry(2.6, 2.3, 3);
+    chunk.geometries.push(tentGeo);
+    const tent = new THREE.Mesh(tentGeo, roofMat);
+    tent.position.set(-4.2, gy + 1.1, -1.6);
+    tent.rotation.y = poi.rotY;
+    tent.scale.set(1.3, 1.0, 1.6);
+    campGroup.add(tent);
+    colliderGrid.addCircle(poi.x - 4.2, poi.z - 1.6, 2.1, chunk.id);
+
+    // CC0 camp clutter
+    const slots: Array<{ slot: ModelSlotName; x: number; z: number; h: number }> = [
+      { slot: 'wooden_crate', x: 2.8, z: -2.1, h: 0.78 },
+      { slot: 'barrel_b', x: 3.9, z: -1.4, h: 0.92 },
+      { slot: 'wooden_stool', x: -1.4, z: 2.2, h: 0.52 },
+      { slot: 'hatchet', x: 2.1, z: -1.6, h: 0.42 },
+      { slot: 'wooden_lantern', x: -2.4, z: 1.4, h: 0.40 },
+    ];
+    for (const s of slots) {
+      const m = buildMiniGlbClone(cc0Assets, s.slot, s.h);
+      if (m) {
+        m.position.set(s.x, getWorldHeight(poi.x + s.x, poi.z + s.z) - 0.04, s.z);
+        m.rotation.y = poi.rotY + s.x;
+        campGroup.add(m);
+      }
+    }
+
+    chunk.hasCamp = true;
+  }
+
+  function buildChunk(cx: number, cz: number, colliderGrid: SpatialColliderGrid): void {
+    const id = chunkKey(cx, cz);
+    if (loaded.has(id) || isCoreChunk(cx, cz)) return;
+
+    const minX = cx * CHUNK_SIZE;
+    const minZ = cz * CHUNK_SIZE;
+    const centerX = minX + CHUNK_SIZE * 0.5;
+    const centerZ = minZ + CHUNK_SIZE * 0.5;
+
+    const cGroup = new THREE.Group();
+    cGroup.name = `Chunk_${cx}_${cz}`;
+
+    const chunk: LoadedChunk = {
+      id,
+      cx,
+      cz,
+      group: cGroup,
+      geometries: [],
+      materials: [],
+      sweepingBeams: [],
+      flameMats: [],
+      hasTown: false,
+      hasLighthouse: false,
+      hasCamp: false,
+    };
+
+    // 1) Terrain mesh stitched seamlessly to getWorldHeight(x,z)
+    const tGeo = new THREE.PlaneGeometry(CHUNK_SIZE, CHUNK_SIZE, CHUNK_SEGS, CHUNK_SEGS);
+    tGeo.rotateX(-Math.PI / 2);
+    const posAttr = tGeo.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(posAttr.count * 3);
+    const biomeCache: BiomeId[] = new Array(posAttr.count);
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const wx = centerX + posAttr.getX(i);
+      const wz = centerZ + posAttr.getZ(i);
+      const wy = getWorldHeight(wx, wz);
+      posAttr.setY(i, wy);
+      getWorldNormal(wx, wz, tmpNormal);
+      const biome = getBiomeAt(wx, wz);
+      biomeCache[i] = biome;
+      getBiomeColorRGB(biome, wy, tmpNormal.y, rgbOut);
+      colors[i * 3] = rgbOut[0];
+      colors[i * 3 + 1] = rgbOut[1];
+      colors[i * 3 + 2] = rgbOut[2];
+    }
+    tGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    tGeo.computeVertexNormals();
+    chunk.geometries.push(tGeo);
+
+    const tMesh = new THREE.Mesh(tGeo, chunkTerrainMat);
+    tMesh.position.set(centerX, 0, centerZ);
+    tMesh.receiveShadow = true;
+    tMesh.castShadow = false;
+    cGroup.add(tMesh);
+
+    // 2) Deterministic biome-matched InstancedMesh flora + boulders
+    const rng = createChunkRng(cx, cz, 101);
+    const pois = getWorldPois();
+    const isNearPoi = (wx: number, wz: number, pad = 12): boolean => {
+      for (const p of pois) {
+        if (Math.hypot(wx - p.x, wz - p.z) < p.radius + pad) return true;
+      }
+      return false;
+    };
+
+    const pineTransforms: Array<{ m: THREE.Matrix4; tintR: number; tintG: number; tintB: number; trunkR: number; wx: number; wz: number }> = [];
+    const snagTransforms: Array<{ m: THREE.Matrix4; wx: number; wz: number }> = [];
+    const boulderTransforms: Array<{ m: THREE.Matrix4; wx: number; wz: number; r: number }> = [];
+
+    const maxTries = 62;
+    for (let i = 0; i < maxTries; i++) {
+      const wx = minX + rng() * CHUNK_SIZE;
+      const wz = minZ + rng() * CHUNK_SIZE;
+      if (Math.abs(wx) <= CORE_HALF + 8 && Math.abs(wz) <= CORE_HALF + 8) continue;
+
+      const wy = getWorldHeight(wx, wz);
+      // STRICT CONSTRAINT: zero land trees/props underwater!
+      if (wy < SEA_LEVEL + 0.85) continue;
+      if (isNearPoi(wx, wz, 8)) continue;
+      if (queryPassCorridor(wx, wz).passFactor > 0.35) continue;
+
+      getWorldNormal(wx, wz, tmpNormal);
+      // STRICT CONSTRAINT: no trees floating on sheer cliffs
+      if (tmpNormal.y < 0.70) continue;
+
+      const b = sampleBiomeFields(wx, wz);
+      const biome = getBiomeAt(wx, wz);
+
+      if (rng() < 0.16 || biome === 'coast') {
+        // Rocky boulder clutter (safe on rocky beaches too!)
+        const sc = 0.8 + rng() * 1.9;
+        tmpPos.set(wx, wy - 0.35 * sc, wz);
+        tmpEuler.set((rng() - 0.5) * 0.4, rng() * Math.PI * 2, (rng() - 0.5) * 0.4);
+        tmpQuat.setFromEuler(tmpEuler);
+        tmpScale.set(sc * (0.9 + rng() * 0.4), sc * (0.7 + rng() * 0.4), sc);
+        tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
+        boulderTransforms.push({ m: tmpMat4.clone(), wx, wz, r: sc * 0.85 });
+      } else if (biome === 'swamp') {
+        const sc = 0.85 + rng() * 0.9;
+        tmpPos.set(wx, wy - 0.35, wz);
+        tmpEuler.set((rng() - 0.5) * 0.14, rng() * Math.PI * 2, (rng() - 0.5) * 0.14);
+        tmpQuat.setFromEuler(tmpEuler);
+        tmpScale.set(sc, sc * (0.9 + rng() * 0.4), sc);
+        tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
+        snagTransforms.push({ m: tmpMat4.clone(), wx, wz });
+      } else if (biome === 'pine' || (biome === 'snow' && wy < 118 && b.erosion > 0.28)) {
+        const sc = 0.8 + rng() * 1.15;
+        tmpPos.set(wx, wy - 0.35, wz);
+        tmpEuler.set((rng() - 0.5) * 0.05, rng() * Math.PI * 2, (rng() - 0.5) * 0.05);
+        tmpQuat.setFromEuler(tmpEuler);
+        tmpScale.set(sc, sc * (0.9 + rng() * 0.38), sc);
+        tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
+        const tintR = biome === 'snow' ? 0.30 + rng() * 0.12 : 0.12 + rng() * 0.08;
+        const tintG = biome === 'snow' ? 0.40 + rng() * 0.12 : 0.22 + rng() * 0.10;
+        const tintB = biome === 'snow' ? 0.44 + rng() * 0.12 : 0.11 + rng() * 0.05;
+        pineTransforms.push({ m: tmpMat4.clone(), tintR, tintG, tintB, trunkR: 0.36 * sc, wx, wz });
+      }
+    }
+
+    if (pineTransforms.length > 0) {
+      const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, pineTransforms.length);
+      const crowns = new THREE.InstancedMesh(crownGeo, pineCrownMat, pineTransforms.length);
+      for (let i = 0; i < pineTransforms.length; i++) {
+        const t = pineTransforms[i];
+        trunks.setMatrixAt(i, t.m);
+        crowns.setMatrixAt(i, t.m);
+        tmpColor.setRGB(t.tintR, t.tintG, t.tintB);
+        crowns.setColorAt(i, tmpColor);
+        colliderGrid.addCircle(t.wx, t.wz, t.trunkR, id);
+      }
+      trunks.instanceMatrix.needsUpdate = true;
+      crowns.instanceMatrix.needsUpdate = true;
+      if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+      cGroup.add(trunks, crowns);
+    }
+
+    if (snagTransforms.length > 0) {
+      const snags = new THREE.InstancedMesh(snagGeo, snagMat, snagTransforms.length);
+      for (let i = 0; i < snagTransforms.length; i++) {
+        snags.setMatrixAt(i, snagTransforms[i].m);
+        colliderGrid.addCircle(snagTransforms[i].wx, snagTransforms[i].wz, 0.35, id);
+      }
+      snags.instanceMatrix.needsUpdate = true;
+      cGroup.add(snags);
+    }
+
+    if (boulderTransforms.length > 0) {
+      const boulders = new THREE.InstancedMesh(boulderGeo, boulderMat, boulderTransforms.length);
+      for (let i = 0; i < boulderTransforms.length; i++) {
+        boulders.setMatrixAt(i, boulderTransforms[i].m);
+        colliderGrid.addCircle(boulderTransforms[i].wx, boulderTransforms[i].wz, boulderTransforms[i].r, id);
+      }
+      boulders.instanceMatrix.needsUpdate = true;
+      cGroup.add(boulders);
+    }
+
+    // 3) Desert scrub & swamp clutter using real CC0 glTF models (budgeted for fast draw calls)
+    for (let i = 0; i < 2; i++) {
+      const wx = minX + rng() * CHUNK_SIZE;
+      const wz = minZ + rng() * CHUNK_SIZE;
+      const wy = getWorldHeight(wx, wz);
+      if (wy < SEA_LEVEL + 0.9 || isNearPoi(wx, wz, 8)) continue;
+      const biome = getBiomeAt(wx, wz);
+      const slot: ModelSlotName | null =
+        biome === 'desert' ? 'desert_shrub'
+          : biome === 'swamp' ? (i % 2 === 0 ? 'dead_branch' : 'fallen_branches')
+            : biome === 'pine' ? 'forest_fern'
+              : null;
+      if (!slot) continue;
+      const h = slot === 'dead_branch' ? 1.65 : slot === 'desert_shrub' ? 1.15 : 0.72;
+      const cl = buildMiniGlbClone(cc0Assets, slot, h);
+      if (cl) {
+        cl.position.set(wx, wy - 0.08, wz);
+        cl.rotation.y = rng() * Math.PI * 2;
+        cGroup.add(cl);
+      }
+    }
+
+    // 4) Build any seeded POI whose center belongs to this chunk
+    for (const poi of pois) {
+      const pcx = Math.floor(poi.x / CHUNK_SIZE);
+      const pcz = Math.floor(poi.z / CHUNK_SIZE);
+      if (pcx === cx && pcz === cz) {
+        if (poi.kind === 'town') buildFrontierTown(poi, chunk, colliderGrid);
+        else if (poi.kind === 'lighthouse') buildCoastalLighthouse(poi, chunk, colliderGrid);
+        else buildRangerCamp(poi, chunk, colliderGrid);
+      }
+    }
+
+    group.add(cGroup);
+    loaded.set(id, chunk);
+  }
+
+  function unloadChunk(id: string, colliderGrid?: SpatialColliderGrid): void {
+    const ch = loaded.get(id);
+    if (!ch) return;
+    group.remove(ch.group);
+    ch.geometries.forEach((g) => g.dispose());
+    ch.materials.forEach((m) => m.dispose());
+    colliderGrid?.unregisterChunk(id);
+    loaded.delete(id);
+  }
+
+  function clearAllChunks(colliderGrid?: SpatialColliderGrid): void {
+    for (const id of Array.from(loaded.keys())) {
+      unloadChunk(id, colliderGrid);
+    }
+    queue = [];
+    lastCenterCx = 9999;
+    lastCenterCz = 9999;
+  }
+
+  onWorldSeedChange(() => {
+    // Queue will be flushed immediately on next rebuildForNewSeed / update
+    queue = [];
+    lastCenterCx = 9999;
+    lastCenterCz = 9999;
+  });
+
+  const maxChunkIdx = Math.floor(OUTER_WORLD_HALF / CHUNK_SIZE) - 1;
+  const minChunkIdx = -Math.floor(OUTER_WORLD_HALF / CHUNK_SIZE);
+
+  return {
+    group,
+    oceanMesh,
+    setRingRadius(rings: number) {
+      ringRadius = Math.max(2, Math.min(4, Math.round(rings)));
+      lastCenterCx = 9999;
+    },
+    rebuildForNewSeed(colliderGrid: SpatialColliderGrid) {
+      clearAllChunks(colliderGrid);
+    },
+    update(dt, elapsedTime, focusPos, colliderGrid, sunDir, fogColor, fogDensity, isNight) {
+      void dt;
+      // Sync global ocean shader
+      oceanMat.uniforms.uTime.value = elapsedTime;
+      (oceanMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
+      (oceanMat.uniforms.uFogColor.value as THREE.Color).copy(fogColor);
+      oceanMat.uniforms.uFogDensity.value = fogDensity;
+      oceanMat.uniforms.uIsNight.value = isNight ? 1.0 : 0.0;
+      lastIsNight = isNight;
+
+      // Animate lighthouse sweeping beams & camp flames
+      for (const ch of loaded.values()) {
+        for (const beam of ch.sweepingBeams) {
+          beam.rotation.y = elapsedTime * 0.55;
+          beam.visible = true;
+        }
+        beamMat.uniforms.uOpacity.value = lastIsNight ? 0.26 : 0.10;
+        for (let i = 0; i < ch.flameMats.length; i++) {
+          ch.flameMats[i].uniforms.uTime.value = elapsedTime + i * 2.1;
+          ch.flameMats[i].uniforms.uDraft.value = 0.25;
+        }
+      }
+
+      // Recompute active chunk grid when crossing chunk boundaries
+      const ccx = Math.floor(focusPos.x / CHUNK_SIZE);
+      const ccz = Math.floor(focusPos.z / CHUNK_SIZE);
+      if (ccx !== lastCenterCx || ccz !== lastCenterCz) {
+        lastCenterCx = ccx;
+        lastCenterCz = ccz;
+        const needed = new Set<string>();
+        const newQueue: Array<{ cx: number; cz: number; distSq: number }> = [];
+
+        for (let dz = -ringRadius; dz <= ringRadius; dz++) {
+          for (let dx = -ringRadius; dx <= ringRadius; dx++) {
+            const tx = ccx + dx;
+            const tz = ccz + dz;
+            if (tx < minChunkIdx || tx > maxChunkIdx || tz < minChunkIdx || tz > maxChunkIdx) continue;
+            if (isCoreChunk(tx, tz)) continue;
+            const key = chunkKey(tx, tz);
+            needed.add(key);
+            if (!loaded.has(key)) {
+              newQueue.push({ cx: tx, cz: tz, distSq: dx * dx + dz * dz });
+            }
+          }
+        }
+
+        // Also ensure at least nearest POI chunks build cleanly when exploring
+        for (const key of Array.from(loaded.keys())) {
+          if (!needed.has(key)) {
+            unloadChunk(key, colliderGrid);
+          }
+        }
+        newQueue.sort((a, b) => a.distSq - b.distSq);
+        queue = newQueue;
+      }
+
+      // STRICT FRAME BUDGET: build at most 1 chunk per frame!
+      if (queue.length > 0) {
+        const next = queue.shift()!;
+        buildChunk(next.cx, next.cz, colliderGrid);
+      }
+    },
+    getStats(): ChunkStats {
+      let townsBuilt = 0;
+      let lighthousesBuilt = 0;
+      let campsBuilt = 0;
+      for (const ch of loaded.values()) {
+        if (ch.hasTown) townsBuilt++;
+        if (ch.hasLighthouse) lighthousesBuilt++;
+        if (ch.hasCamp) campsBuilt++;
+      }
+      return {
+        loadedChunks: loaded.size,
+        queuedChunks: queue.length,
+        ringRadius,
+        townsBuilt,
+        lighthousesBuilt,
+        campsBuilt,
+      };
+    },
+    dispose(colliderGrid?: SpatialColliderGrid) {
+      clearAllChunks(colliderGrid);
+      trunkGeo.dispose();
+      crownGeo.dispose();
+      snagGeo.dispose();
+      boulderGeo.dispose();
+      trunkMat.dispose();
+      pineCrownMat.dispose();
+      snagMat.dispose();
+      boulderMat.dispose();
+      sidingMat.dispose();
+      plankMat.dispose();
+      roofMat.dispose();
+      stoneMat.dispose();
+      lhStripeWhiteMat.dispose();
+      lhStripeRedMat.dispose();
+      darkWindowMat.dispose();
+      warmGlowMat.dispose();
+      beamMat.dispose();
+      chunkTerrainMat.dispose();
+      oceanMesh.geometry.dispose();
+      oceanMat.dispose();
+    },
+  };
+}

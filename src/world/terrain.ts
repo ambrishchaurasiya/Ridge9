@@ -596,7 +596,14 @@ export function createTerrainMesh(
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
-    pos.setY(i, getTerrainHeight(x, z));
+    let y = getTerrainHeight(x, z);
+    const maxAxis = Math.max(Math.abs(x), Math.abs(z));
+    if (maxAxis > 516) {
+      // Smoothly tuck outer apron under streamed 256m procedural chunks (zero z-fighting!)
+      const tuck = smoothstep(516, 548, maxAxis);
+      y -= tuck * 26.0;
+    }
+    pos.setY(i, y);
   }
   geometry.computeVertexNormals();
 

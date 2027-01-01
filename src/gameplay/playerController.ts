@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import type { InputState } from '../engine/input';
+import { OUTER_EXPLORE_LIMIT, getWorldHeight } from '../world/biomes';
 import type { SpatialColliderGrid } from '../world/colliders';
 import { TOWER_DECK_Y, TOWER_GROUND_Y, TOWER_POS, WATER_LEVEL, getCompassCardinal, getSectorFromWorldXZ } from '../world/constants';
 import { LANDINGS, STAIR_GAP, STAIR_RAMPS, sampleTowerSurfaceY } from '../world/stairsLayout';
-import { getTerrainHeight } from '../world/terrain';
 import { TOWER_COLLISION, type ColliderBox } from '../world/tower';
 
 export const PLAYER_EYE_HEIGHT = 1.66;
@@ -26,7 +26,7 @@ const STAMINA_REGEN_DELAY = 0.65;
 const BASE_MOUSE_SENS = 0.0021;
 const MIN_PITCH = -Math.PI * 0.44;
 const MAX_PITCH = Math.PI * 0.42;
-const WORLD_EXPLORE_RADIUS = 545;
+const WORLD_EXPLORE_RADIUS = OUTER_EXPLORE_LIMIT;
 
 // Tower footing piers at ground level so player cannot walk through concrete bases
 const TOWER_GROUND_PIERS: ColliderBox[] = [
@@ -162,7 +162,7 @@ export class PlayerController {
     this.currentEyeHeight = crouching ? PLAYER_CROUCH_HEIGHT : PLAYER_EYE_HEIGHT;
     this.yaw = -(yawDeg * Math.PI) / 180;
     this.pitch = (pitchDeg * Math.PI) / 180;
-    const sample = sampleTowerSurfaceY(this.posX, this.posZ, this.footY + 0.35, getTerrainHeight(this.posX, this.posZ));
+    const sample = sampleTowerSurfaceY(this.posX, this.posZ, this.footY + 0.35, getWorldHeight(this.posX, this.posZ));
     this.currentSurface = sample.surface;
     this.grounded = Math.abs(this.footY - sample.y) < 0.2;
     this.coyoteTimer = this.grounded ? COYOTE_TIME : 0;
@@ -315,7 +315,7 @@ export class PlayerController {
     // Vertical surface sampling
     const wasGrounded = this.grounded;
     this.footY += this.velY * clampedDt;
-    const groundY = getTerrainHeight(this.posX, this.posZ);
+    const groundY = getWorldHeight(this.posX, this.posZ);
     const sample = sampleTowerSurfaceY(this.posX, this.posZ, this.footY, groundY);
     this.currentSurface = sample.surface;
 
@@ -328,7 +328,11 @@ export class PlayerController {
         impactStrength = Math.max(0.22, Math.min(1.0, (this.peakFallSpeed - 2.0) / 10.5));
         this.landingDipVel -= impactStrength * 2.25;
       }
-      if (this.grounded && sample.y < this.footY) {
+      if (this.grounded && sample.y > this.footY && sample.y - this.footY <= 0.42) {
+        const upBlend = 1 - Math.exp(-28 * clampedDt);
+        this.footY += (sample.y - this.footY) * upBlend;
+        if (Math.abs(sample.y - this.footY) < 0.025) this.footY = sample.y;
+      } else if (this.grounded && sample.y < this.footY) {
         const snapBlend = 1 - Math.exp(-26 * clampedDt);
         this.footY += (sample.y - this.footY) * snapBlend;
         if (Math.abs(this.footY - sample.y) < 0.03) this.footY = sample.y;
@@ -491,7 +495,7 @@ export class PlayerController {
     }
 
     // Keep player out of deep lake water
-    const terrainHere = getTerrainHeight(this.posX, this.posZ);
+    const terrainHere = getWorldHeight(this.posX, this.posZ);
     if (terrainHere < WATER_LEVEL - 0.15) {
       this.posX = prevX;
       this.posZ = prevZ;
@@ -555,7 +559,7 @@ export class PlayerController {
       const px = this.camera.position.x + this.rayDir.x * dist;
       const py = this.camera.position.y + this.rayDir.y * dist;
       const pz = this.camera.position.z + this.rayDir.z * dist;
-      if (py <= getTerrainHeight(px, pz) + 0.5) {
+      if (py <= getWorldHeight(px, pz) + 0.5) {
         sampleX = px;
         sampleZ = pz;
         break;

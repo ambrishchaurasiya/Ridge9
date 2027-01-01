@@ -15,18 +15,24 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const UA = 'Ridge9-Game/0.9.0 (https://github.com/ambrishchaurasiya/Ridge9)';
+const UA = 'Ridge9-Game/0.10.0 (https://github.com/ambrishchaurasiya/Ridge9)';
 
 const TEXTURE_SLOTS = [
-  { slot: 'forest_floor', id: 'forest_ground_04', res: '1k' },
-  { slot: 'cliff_rock', id: 'rock_face_03', res: '1k' },
-  { slot: 'dirt_trail', id: 'brown_mud_leaves_01', res: '1k' },
-  { slot: 'wood_planks', id: 'weathered_brown_planks', res: '1k' },
-  { slot: 'cabin_siding', id: 'dark_wooden_planks', res: '1k' },
-  { slot: 'pine_bark', id: 'pine_bark', res: '1k' },
+  // Upgraded 2K core textures (16x AF sharp!)
+  { slot: 'forest_floor', id: 'forest_ground_04', res: '2k' },
+  { slot: 'cliff_rock', id: 'rock_face_03', res: '2k' },
+  { slot: 'dirt_trail', id: 'brown_mud_leaves_01', res: '2k' },
+  { slot: 'wood_planks', id: 'weathered_brown_planks', res: '2k' },
+  { slot: 'cabin_siding', id: 'dark_wooden_planks', res: '2k' },
+  { slot: 'pine_bark', id: 'pine_bark', res: '2k' },
+  // 1K utility textures
   { slot: 'corrugated_metal', id: 'worn_corrugated_iron', res: '1k' },
   { slot: 'concrete_stone', id: 'concrete_layers_02', res: '1k' },
   { slot: 'wool_fabric', id: 'curly_teddy_checkered', res: '1k' },
+  // Milestone 11 Biome PBR textures (2K JPG!)
+  { slot: 'snow_ground', id: 'snow_02', res: '2k' },
+  { slot: 'swamp_mud', id: 'brown_mud_02', res: '2k' },
+  { slot: 'desert_sand', id: 'coast_sand_rocks_02', res: '2k' },
 ];
 
 const HDRI_SLOTS = [
@@ -43,14 +49,23 @@ const MODEL_SLOTS = [
   { slot: 'fallen_branches', id: 'dry_branches_medium_01', res: '1k', role: 'nature' },
   { slot: 'forest_fern', id: 'fern_02', res: '1k', role: 'nature' },
   { slot: 'forest_shrub', id: 'shrub_sorrel_01', res: '1k', role: 'nature' },
-  // Cabin interior & compound hero props
+  { slot: 'dead_branch', id: 'dead_quiver_branch_02', res: '1k', role: 'nature' },
+  { slot: 'desert_shrub', id: 'shrub_03', res: '1k', role: 'nature' },
+  // Cabin interior, compound, town, lighthouse & camp hero props
   { slot: 'wooden_lantern', id: 'wooden_lantern_01', res: '1k', role: 'prop' },
   { slot: 'wooden_crate', id: 'wooden_crate_01', res: '1k', role: 'prop' },
+  { slot: 'wooden_crate_b', id: 'wooden_crate_02', res: '1k', role: 'prop' },
   { slot: 'barrel', id: 'Barrel_01', res: '1k', role: 'prop' },
+  { slot: 'barrel_b', id: 'Barrel_02', res: '1k', role: 'prop' },
   { slot: 'wooden_stool', id: 'wooden_stool_01', res: '1k', role: 'prop' },
   { slot: 'wooden_bucket', id: 'wooden_bucket_01', res: '1k', role: 'prop' },
   { slot: 'metal_toolbox', id: 'metal_toolbox', res: '1k', role: 'prop' },
   { slot: 'hatchet', id: 'hatchet', res: '1k', role: 'prop' },
+  { slot: 'painted_bench', id: 'painted_wooden_bench', res: '1k', role: 'prop' },
+  { slot: 'picnic_table', id: 'wooden_picnic_table', res: '1k', role: 'prop' },
+  { slot: 'wooden_table', id: 'WoodenTable_01', res: '1k', role: 'prop' },
+  { slot: 'wooden_chair', id: 'GreenChair_01', res: '1k', role: 'prop' },
+  { slot: 'barrel_stove', id: 'barrel_stove', res: '1k', role: 'prop' },
 ];
 
 async function fetchJson(url) {
@@ -59,12 +74,14 @@ async function fetchJson(url) {
   return res.json();
 }
 
-async function downloadFile(url, destPath) {
-  try {
-    const st = await fs.stat(destPath);
-    if (st.size > 0) return st.size;
-  } catch {
-    // file doesn't exist yet
+async function downloadFile(url, destPath, force = false) {
+  if (!force) {
+    try {
+      const st = await fs.stat(destPath);
+      if (st.size > 0) return st.size;
+    } catch {
+      // file doesn't exist yet
+    }
   }
   const res = await fetch(url, { headers: { 'User-Agent': UA } });
   if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
@@ -92,7 +109,7 @@ async function run() {
     totals: { textures: 0, hdris: 0, models: 0 },
   };
   const manifest = {
-    version: '0.9.0',
+    version: '0.10.0',
     textures: {},
     hdris: {},
     models: {},
@@ -105,8 +122,8 @@ async function run() {
     fetchJson('https://api.polyhaven.com/assets?t=models'),
   ]);
 
-  // 1. Textures (1K JPG: diff, nor_gl, rough, ao)
-  console.log('\n[1/3] Downloading PBR Textures (1K JPG)...');
+  // 1. Textures (2K core & biome JPG + 1K utility: diff, nor_gl, rough, ao)
+  console.log('\n[1/3] Downloading PBR Textures (2K/1K JPG)...');
   for (const item of TEXTURE_SLOTS) {
     const info = texMeta[item.id];
     const files = await fetchJson(`https://api.polyhaven.com/files/${item.id}`);
@@ -125,7 +142,14 @@ async function run() {
       const entry = files?.[mk.api]?.[item.res]?.jpg;
       if (!entry?.url) continue;
       const dest = path.join(outDir, mk.file);
-      const sz = await downloadFile(entry.url, dest);
+      let needDownload = false;
+      try {
+        const st = await fs.stat(dest);
+        if (entry.size && Math.abs(st.size - entry.size) > 1024) needDownload = true;
+      } catch {
+        needDownload = true;
+      }
+      const sz = await downloadFile(entry.url, dest, needDownload);
       assetBytes += sz;
       saved[mk.outKey] = `./textures/${item.slot}/${mk.file}`;
     }

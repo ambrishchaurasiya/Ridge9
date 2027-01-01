@@ -1,5 +1,5 @@
 {
-  "version": "0.9.0",
+  "version": "0.10.0",
   "textures": {
     "forest_floor": {
       "map": "./textures/forest_floor/diff.jpg",
@@ -54,6 +54,24 @@
       "normalMap": "./textures/wool_fabric/nor_gl.jpg",
       "roughnessMap": "./textures/wool_fabric/rough.jpg",
       "aoMap": "./textures/wool_fabric/ao.jpg"
+    },
+    "snow_ground": {
+      "map": "./textures/snow_ground/diff.jpg",
+      "normalMap": "./textures/snow_ground/nor_gl.jpg",
+      "roughnessMap": "./textures/snow_ground/rough.jpg",
+      "aoMap": "./textures/snow_ground/ao.jpg"
+    },
+    "swamp_mud": {
+      "map": "./textures/swamp_mud/diff.jpg",
+      "normalMap": "./textures/swamp_mud/nor_gl.jpg",
+      "roughnessMap": "./textures/swamp_mud/rough.jpg",
+      "aoMap": "./textures/swamp_mud/ao.jpg"
+    },
+    "desert_sand": {
+      "map": "./textures/desert_sand/diff.jpg",
+      "normalMap": "./textures/desert_sand/nor_gl.jpg",
+      "roughnessMap": "./textures/desert_sand/rough.jpg",
+      "aoMap": "./textures/desert_sand/ao.jpg"
     }
   },
   "hdris": {
@@ -88,6 +106,16 @@
       "role": "nature",
       "id": "shrub_sorrel_01"
     },
+    "dead_branch": {
+      "url": "./models/dead_branch/dead_quiver_branch_02_1k.gltf",
+      "role": "nature",
+      "id": "dead_quiver_branch_02"
+    },
+    "desert_shrub": {
+      "url": "./models/desert_shrub/shrub_03_1k.gltf",
+      "role": "nature",
+      "id": "shrub_03"
+    },
     "wooden_lantern": {
       "url": "./models/wooden_lantern/wooden_lantern_01_1k.gltf",
       "role": "prop",
@@ -98,10 +126,20 @@
       "role": "prop",
       "id": "wooden_crate_01"
     },
+    "wooden_crate_b": {
+      "url": "./models/wooden_crate_b/wooden_crate_02_1k.gltf",
+      "role": "prop",
+      "id": "wooden_crate_02"
+    },
     "barrel": {
       "url": "./models/barrel/Barrel_01_1k.gltf",
       "role": "prop",
       "id": "Barrel_01"
+    },
+    "barrel_b": {
+      "url": "./models/barrel_b/Barrel_02_1k.gltf",
+      "role": "prop",
+      "id": "Barrel_02"
     },
     "wooden_stool": {
       "url": "./models/wooden_stool/wooden_stool_01_1k.gltf",
@@ -122,6 +160,31 @@
       "url": "./models/hatchet/hatchet_1k.gltf",
       "role": "prop",
       "id": "hatchet"
+    },
+    "painted_bench": {
+      "url": "./models/painted_bench/painted_wooden_bench_1k.gltf",
+      "role": "prop",
+      "id": "painted_wooden_bench"
+    },
+    "picnic_table": {
+      "url": "./models/picnic_table/wooden_picnic_table_1k.gltf",
+      "role": "prop",
+      "id": "wooden_picnic_table"
+    },
+    "wooden_table": {
+      "url": "./models/wooden_table/WoodenTable_01_1k.gltf",
+      "role": "prop",
+      "id": "WoodenTable_01"
+    },
+    "wooden_chair": {
+      "url": "./models/wooden_chair/GreenChair_01_1k.gltf",
+      "role": "prop",
+      "id": "GreenChair_01"
+    },
+    "barrel_stove": {
+      "url": "./models/barrel_stove/barrel_stove_1k.gltf",
+      "role": "prop",
+      "id": "barrel_stove"
     }
   }
 }

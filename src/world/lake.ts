@@ -81,6 +81,9 @@ export function createLake(
   const tmpTarget = new THREE.Vector3();
   const tmpDir = new THREE.Vector3();
   const tmpUp = new THREE.Vector3();
+  const tmpFrustum = new THREE.Frustum();
+  const tmpFrustumMatrix = new THREE.Matrix4();
+  const tmpLakeSphere = new THREE.Sphere();
   const clipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -WATER_LEVEL + 0.12);
   const prevClipPlanes: THREE.Plane[] = [];
 
@@ -129,6 +132,17 @@ export function createLake(
 
       // Skip reflection pass when camera is below water
       if (camera.position.y <= WATER_LEVEL + 0.1) {
+        material.uniforms.uUsePlanarRefl.value = 0.0;
+        return;
+      }
+
+      // Frustum-cull planar reflection when lake is completely behind/outside camera view
+      if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+      camera.updateMatrixWorld();
+      tmpFrustumMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      tmpFrustum.setFromProjectionMatrix(tmpFrustumMatrix);
+      tmpLakeSphere.copy(mesh.geometry.boundingSphere!).applyMatrix4(mesh.matrixWorld);
+      if (!tmpFrustum.intersectsSphere(tmpLakeSphere)) {
         material.uniforms.uUsePlanarRefl.value = 0.0;
         return;
       }

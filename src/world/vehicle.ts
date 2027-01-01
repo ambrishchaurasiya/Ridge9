@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import type { InputState } from '../engine/input';
+import { OUTER_EXPLORE_LIMIT, getWorldHeight } from './biomes';
 import { COMPOUND_LAYOUT, type ShelterBox, type SpatialColliderGrid } from './colliders';
 import { TOWER_POS, WATER_LEVEL } from './constants';
-import { getTerrainHeight } from './terrain';
 
 export interface VehicleState {
   x: number;
@@ -43,10 +43,10 @@ export interface ForestryJeepBundle {
 const WHEEL_RADIUS = 0.48;
 const WHEEL_BASE_HALF = 1.48;
 const TRACK_HALF = 0.96;
-const MAX_FORWARD_SPEED = 18.5;
-const MAX_REVERSE_SPEED = 8.0;
+const MAX_FORWARD_SPEED = 20.5;
+const MAX_REVERSE_SPEED = 8.5;
 const DRIVE_RADIUS = 1.65;
-const EXPLORE_BOUNDARY = 545;
+const EXPLORE_BOUNDARY = OUTER_EXPLORE_LIMIT;
 
 function createWheel(tireMat: THREE.Material, hubMat: THREE.Material): THREE.Group {
   const wheel = new THREE.Group();
@@ -99,7 +99,7 @@ export function createForestryJeep(): ForestryJeepBundle {
   let heading: number = COMPOUND_LAYOUT.jeepBay.rotY;
   let posX: number = startX;
   let posZ: number = startZ;
-  let posY = getTerrainHeight(startX, startZ);
+  let posY = getWorldHeight(startX, startZ);
   let speed = 0;
   let steering = 0;
   let wheelSpin = 0;
@@ -388,14 +388,14 @@ export function createForestryJeep(): ForestryJeepBundle {
   const applyTerrainPose = (dt: number) => {
     const sinH = Math.sin(heading);
     const cosH = Math.cos(heading);
-    const flY = getTerrainHeight(posX + -TRACK_HALF * cosH + WHEEL_BASE_HALF * sinH, posZ - -TRACK_HALF * sinH + WHEEL_BASE_HALF * cosH);
-    const frY = getTerrainHeight(posX + TRACK_HALF * cosH + WHEEL_BASE_HALF * sinH, posZ - TRACK_HALF * sinH + WHEEL_BASE_HALF * cosH);
-    const rlY = getTerrainHeight(posX + -TRACK_HALF * cosH - WHEEL_BASE_HALF * sinH, posZ - -TRACK_HALF * sinH - WHEEL_BASE_HALF * cosH);
-    const rrY = getTerrainHeight(posX + TRACK_HALF * cosH - WHEEL_BASE_HALF * sinH, posZ - TRACK_HALF * sinH - WHEEL_BASE_HALF * cosH);
+    const flY = getWorldHeight(posX + -TRACK_HALF * cosH + WHEEL_BASE_HALF * sinH, posZ - -TRACK_HALF * sinH + WHEEL_BASE_HALF * cosH);
+    const frY = getWorldHeight(posX + TRACK_HALF * cosH + WHEEL_BASE_HALF * sinH, posZ - TRACK_HALF * sinH + WHEEL_BASE_HALF * cosH);
+    const rlY = getWorldHeight(posX + -TRACK_HALF * cosH - WHEEL_BASE_HALF * sinH, posZ - -TRACK_HALF * sinH - WHEEL_BASE_HALF * cosH);
+    const rrY = getWorldHeight(posX + TRACK_HALF * cosH - WHEEL_BASE_HALF * sinH, posZ - TRACK_HALF * sinH - WHEEL_BASE_HALF * cosH);
 
     const avgY = (flY + frY + rlY + rrY) * 0.25;
-    const targetPitch = Math.atan2(((rlY + rrY) - (flY + frY)) * 0.5, WHEEL_BASE_HALF * 2);
-    const targetRoll = Math.atan2(((frY + rrY) - (flY + rlY)) * 0.5, TRACK_HALF * 2);
+    const targetPitch = Math.max(-0.42, Math.min(0.42, Math.atan2(((rlY + rrY) - (flY + frY)) * 0.5, WHEEL_BASE_HALF * 2)));
+    const targetRoll = Math.max(-0.38, Math.min(0.38, Math.atan2(((frY + rrY) - (flY + rlY)) * 0.5, TRACK_HALF * 2)));
 
     const blend = 1 - Math.exp(-10.0 * Math.max(dt, 0.016));
     posY += (avgY - posY) * blend;
@@ -434,7 +434,7 @@ export function createForestryJeep(): ForestryJeepBundle {
         headlightsOn = lights;
         syncLights();
       }
-      posY = getTerrainHeight(x, z);
+      posY = getWorldHeight(x, z);
       applyTerrainPose(1.0);
     },
     toggleHeadlights() {
@@ -454,7 +454,7 @@ export function createForestryJeep(): ForestryJeepBundle {
       const sinH = Math.sin(heading);
       const ex = posX + 2.35 * cosH;
       const ez = posZ - 2.35 * sinH;
-      return tmpVec.set(ex, getTerrainHeight(ex, ez), ez);
+      return tmpVec.set(ex, getWorldHeight(ex, ez), ez);
     },
     getCabShelter() {
       return {
@@ -513,7 +513,7 @@ export function createForestryJeep(): ForestryJeepBundle {
         }
 
         // Prevent driving straight into deep lake water
-        const nextH = getTerrainHeight(gridRes.x, gridRes.z);
+        const nextH = getWorldHeight(gridRes.x, gridRes.z);
         if (nextH < WATER_LEVEL + 0.08) {
           speed *= -0.25;
         } else {
@@ -615,7 +615,7 @@ export function createForestryJeep(): ForestryJeepBundle {
           chaseBack.applyAxisAngle(new THREE.Vector3(0, 1, 0), heading + lookYawOffset);
           const cx = posX + chaseBack.x;
           const cz = posZ + chaseBack.z;
-          const cy = Math.max(getTerrainHeight(cx, cz) + 1.4, posY + chaseBack.y);
+          const cy = Math.max(getWorldHeight(cx, cz) + 1.4, posY + chaseBack.y);
           camera.position.lerp(tmpVec.set(cx, cy, cz), 1 - Math.exp(-8.5 * clampedDt));
           camera.lookAt(posX, posY + 1.45, posZ);
         }

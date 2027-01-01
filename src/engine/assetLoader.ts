@@ -11,7 +11,10 @@ export type TextureSlotName =
   | 'pine_bark'
   | 'corrugated_metal'
   | 'concrete_stone'
-  | 'wool_fabric';
+  | 'wool_fabric'
+  | 'snow_ground'
+  | 'swamp_mud'
+  | 'desert_sand';
 
 export type HdriSlotName = 'sunset' | 'twilight' | 'night' | 'overcast';
 
@@ -21,13 +24,22 @@ export type ModelSlotName =
   | 'fallen_branches'
   | 'forest_fern'
   | 'forest_shrub'
+  | 'dead_branch'
+  | 'desert_shrub'
   | 'wooden_lantern'
   | 'wooden_crate'
+  | 'wooden_crate_b'
   | 'barrel'
+  | 'barrel_b'
   | 'wooden_stool'
   | 'wooden_bucket'
   | 'metal_toolbox'
-  | 'hatchet';
+  | 'hatchet'
+  | 'painted_bench'
+  | 'picnic_table'
+  | 'wooden_table'
+  | 'wooden_chair'
+  | 'barrel_stove';
 
 export interface ScannedPbrSet {
   map?: THREE.Texture;

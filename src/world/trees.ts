@@ -256,9 +256,10 @@ export function createForestAndRocks(
   for (let i = 0; i < maxAttempts && sprucePlacements.length + pinePlacements.length + snagPlacements.length < targetTotal; i++) {
     // Rich forest density from mid-valley out onto surrounding ridge shoulders
     const angle = rng() * Math.PI * 2;
-    const radius = 26 + Math.pow(rng(), 0.66) * 650;
+    const radius = 26 + Math.pow(rng(), 0.66) * 510;
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
+    if (Math.max(Math.abs(x), Math.abs(z)) > 504) continue;
 
     if (isClearCorridor(x, z)) continue;
 

@@ -375,6 +375,7 @@ export interface LightingRig {
   getCurrentPreset: () => TimeOfDayPreset;
   setShadowQuality: (mapSize: number) => void;
   setIndoorShadowQuality: (mapSize: number) => void;
+  refreshIndoorShadows: () => void;
   setHdriEnvironments: (hdris: Partial<Record<HdriSlotName, THREE.Texture>>) => void;
   applyPreset: (id: TimeOfDayId, skyMat: THREE.ShaderMaterial, iblScene: THREE.Scene) => TimeOfDayPreset;
   dispose: () => void;
@@ -434,6 +435,8 @@ export function createLightingRig(
   cabinFillLight.shadow.bias = -0.002;
   cabinFillLight.shadow.normalBias = 0.045;
   cabinFillLight.shadow.radius = 2.4;
+  cabinFillLight.shadow.autoUpdate = false;
+  cabinFillLight.shadow.needsUpdate = true;
   scene.add(cabinFillLight);
 
   // Focused desk lamp tungsten pool tightened so zero glow leaks outside solid knee walls
@@ -507,6 +510,7 @@ export function createLightingRig(
     rimLight.position.y = towerDeckY + 48;
 
     cabinFillLight.intensity = p.lights.cabinLampIntensity;
+    if (cabinFillLight.castShadow) cabinFillLight.shadow.needsUpdate = true;
     deskLampLight.intensity = p.lights.deskLampIntensity;
 
     // Use real scanned 1K CC0 HDRI PMREM when available (procedural sky dome stays live in background!)
@@ -571,6 +575,11 @@ export function createLightingRig(
         cabinFillLight.shadow.map = null;
       }
       cabinFillLight.shadow.needsUpdate = true;
+    },
+    refreshIndoorShadows() {
+      if (cabinFillLight.castShadow) {
+        cabinFillLight.shadow.needsUpdate = true;
+      }
     },
     setHdriEnvironments(hdris: Partial<Record<HdriSlotName, THREE.Texture>>) {
       hdriMap = { ...hdris };
