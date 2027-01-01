@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { HdriSlotName } from './assetLoader';
 import type { ColorGradingParams } from './postProcessing';
 
 export type TimeOfDayId = 1 | 2 | 3 | 4 | 5;
@@ -374,6 +375,7 @@ export interface LightingRig {
   getCurrentPreset: () => TimeOfDayPreset;
   setShadowQuality: (mapSize: number) => void;
   setIndoorShadowQuality: (mapSize: number) => void;
+  setHdriEnvironments: (hdris: Partial<Record<HdriSlotName, THREE.Texture>>) => void;
   applyPreset: (id: TimeOfDayId, skyMat: THREE.ShaderMaterial, iblScene: THREE.Scene) => TimeOfDayPreset;
   dispose: () => void;
 }
@@ -447,6 +449,7 @@ export function createLightingRig(
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   pmremGenerator.compileEquirectangularShader();
   let envRT: THREE.WebGLRenderTarget | null = null;
+  let hdriMap: Partial<Record<HdriSlotName, THREE.Texture>> = {};
   let currentPreset: TimeOfDayPreset = TIME_OF_DAY_PRESETS[1];
 
   const applyPreset = (
@@ -506,15 +509,29 @@ export function createLightingRig(
     cabinFillLight.intensity = p.lights.cabinLampIntensity;
     deskLampLight.intensity = p.lights.deskLampIntensity;
 
-    // Bake IBL PMREM ONLY on preset switch (zero per-frame cost!)
-    if (envRT) {
-      envRT.dispose();
+    // Use real scanned 1K CC0 HDRI PMREM when available (procedural sky dome stays live in background!)
+    const slot: HdriSlotName =
+      p.id === 1 ? 'sunset'
+        : p.id === 2 ? 'twilight'
+          : p.id === 3 ? 'night'
+            : p.id === 4 ? 'sunset'
+              : 'overcast';
+    const scannedEnv = hdriMap[slot];
+    if (scannedEnv) {
+      scene.environment = scannedEnv;
+      scene.environmentIntensity =
+        p.id === 1 ? 0.92
+          : p.id === 2 ? 0.78
+            : p.id === 3 ? 0.65
+              : p.id === 4 ? 0.74
+                : 0.85;
+    } else {
+      // Seamless procedural fallback bake ONLY on preset switch
+      if (envRT) envRT.dispose();
+      envRT = pmremGenerator.fromScene(iblScene, 0.035);
+      scene.environment = envRT.texture;
+      scene.environmentIntensity = p.id === 3 ? 0.85 : p.id === 2 ? 0.92 : 1.0;
     }
-    const prevEnv = scene.environment;
-    void prevEnv;
-    envRT = pmremGenerator.fromScene(iblScene, 0.035);
-    scene.environment = envRT.texture;
-    scene.environmentIntensity = p.id === 3 ? 0.85 : p.id === 2 ? 0.92 : 1.0;
 
     return p;
   };
@@ -554,6 +571,9 @@ export function createLightingRig(
         cabinFillLight.shadow.map = null;
       }
       cabinFillLight.shadow.needsUpdate = true;
+    },
+    setHdriEnvironments(hdris: Partial<Record<HdriSlotName, THREE.Texture>>) {
+      hdriMap = { ...hdris };
     },
     applyPreset,
     dispose() {

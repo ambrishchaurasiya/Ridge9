@@ -2037,4 +2037,71 @@ body.pointer-locked #game-canvas {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Milestone 10: Minimal Editorial Startup Loading Screen                     */
+/* -------------------------------------------------------------------------- */
+.r9-loading-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at 50% 42%, #1d2022 0%, #0d0f11 72%, #070809 100%);
+  pointer-events: auto;
+  transition: opacity 0.4s ease;
+}
+
+.r9-loading-screen.fade-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.r9-loading-inner {
+  width: min(360px, 82vw);
+  text-align: center;
+}
+
+.r9-loading-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.26em;
+  color: rgba(242, 190, 122, 0.78);
+  margin-bottom: 6px;
+}
+
+.r9-loading-title {
+  font-family: var(--font-display);
+  font-size: clamp(32px, 5vw, 48px);
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  padding-left: 0.22em;
+  color: #f6ecda;
+  margin-bottom: 22px;
+}
+
+.r9-loading-track {
+  width: 100%;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(246, 236, 218, 0.14);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.r9-loading-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #b87a38, #f2be72);
+  transition: width 0.16s ease-out;
+}
+
+.r9-loading-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  color: rgba(235, 224, 204, 0.62);
+}
+
+
 

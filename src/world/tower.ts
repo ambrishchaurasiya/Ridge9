@@ -79,6 +79,7 @@ function addTimberBeam(
 export function createLookoutTower(
   textures: ProceduralTextureLibrary,
   topoMapTex?: THREE.CanvasTexture,
+  woolFabric?: import('../engine/assetLoader').ScannedPbrSet,
 ): TowerBundle {
   const group = new THREE.Group();
   group.name = 'Ridge9LookoutTower';
@@ -1355,7 +1356,27 @@ export function createLookoutTower(
     bPos.setY(i, vy - sideDrape + wrinkle);
   }
   blGeo.computeVertexNormals();
-  const blanketMat = new THREE.MeshStandardMaterial({ map: plaidTex, roughness: 0.92, metalness: 0.0 });
+  if (woolFabric) {
+    for (const wt of [woolFabric.map, woolFabric.normalMap, woolFabric.roughnessMap]) {
+      if (wt) {
+        wt.wrapS = THREE.RepeatWrapping;
+        wt.wrapT = THREE.RepeatWrapping;
+        wt.repeat.set(2, 3);
+        wt.needsUpdate = true;
+      }
+    }
+  }
+  const blanketMat = woolFabric?.map
+    ? new THREE.MeshStandardMaterial({
+        map: woolFabric.map,
+        normalMap: woolFabric.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: woolFabric.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+        color: 0xd0c2ae,
+      })
+    : new THREE.MeshStandardMaterial({ map: plaidTex, roughness: 0.92, metalness: 0.0 });
   const blanket = new THREE.Mesh(blGeo, blanketMat);
   blanket.position.set(0.01, 0.545, 0.25);
   blanket.castShadow = true;

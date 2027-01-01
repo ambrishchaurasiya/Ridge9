@@ -1,17 +1,19 @@
 import * as THREE from 'three';
+import type { ScannedPbrSet } from '../engine/assetLoader';
 import { WATER_LEVEL, WORLD_SIZE } from '../world/constants';
 import type { PbrTextureSet } from '../world/proceduralTextures';
 
 /**
- * Full procedural PBR terrain shader built on MeshStandardMaterial.onBeforeCompile
- * so Three.js shadows, golden-hour directional/hemi lights, searchlight SpotLight,
+ * Hybrid procedural + real CC0 scanned PBR terrain shader built on MeshStandardMaterial.onBeforeCompile
+ * so Three.js shadows, golden-hour/moonlight directional lights, searchlight SpotLight,
  * and exponential fog all work seamlessly with zero extra render passes.
  *
  * Features:
+ * - Real scanned forest floor (mossy pine needles) & dirt trail maps when present
  * - Biome blending (alpine meadow, pine-needle floor, damp mossy scree, high-elevation frost)
  * - Triplanar stratified granite on steep rock slopes (zero vertical UV stretching)
  * - High-frequency micro-detail & normal perturbation sharp at 4.0x binocular zoom
- * - Seamless South logging road splatting with gravel shoulders & damp wheel ruts
+ * - Seamless winding dirt trails & logging road splatting with gravel shoulders & damp wheel ruts
  * - Glossy darkened wet shoreline band (water level up to ~1.25m, noise-modulated)
  * - Darkened ground-contact dirt/moss around tower, cabin, and radio pads
  */
@@ -27,6 +29,8 @@ export function createTerrainPbrMaterial(
   splatMap: THREE.DataTexture,
   rockDetail: PbrTextureSet,
   groundMicro: THREE.CanvasTexture,
+  forestFloor?: ScannedPbrSet,
+  dirtTrail?: ScannedPbrSet,
 ): TerrainMaterialBundle {
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -40,6 +44,8 @@ export function createTerrainPbrMaterial(
   const uHeightFogDensity = { value: 0.0022 };
   const uHeightFogTop = { value: 26.0 };
   const uRainWetness = { value: 0.0 };
+  const hasForest = Boolean(forestFloor?.map);
+  const hasDirt = Boolean(dirtTrail?.map);
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSplatMap = { value: splatMap };
@@ -47,6 +53,14 @@ export function createTerrainPbrMaterial(
     shader.uniforms.uRockRoughMap = { value: rockDetail.roughnessMap };
     shader.uniforms.uRockNormalMap = { value: rockDetail.normalMap };
     shader.uniforms.uMicroMap = { value: groundMicro };
+    shader.uniforms.uForestMap = { value: forestFloor?.map ?? groundMicro };
+    shader.uniforms.uForestNormalMap = { value: forestFloor?.normalMap ?? rockDetail.normalMap };
+    shader.uniforms.uForestRoughMap = { value: forestFloor?.roughnessMap ?? rockDetail.roughnessMap };
+    shader.uniforms.uDirtMap = { value: dirtTrail?.map ?? groundMicro };
+    shader.uniforms.uDirtNormalMap = { value: dirtTrail?.normalMap ?? rockDetail.normalMap };
+    shader.uniforms.uDirtRoughMap = { value: dirtTrail?.roughnessMap ?? rockDetail.roughnessMap };
+    shader.uniforms.uHasForest = { value: hasForest ? 1.0 : 0.0 };
+    shader.uniforms.uHasDirt = { value: hasDirt ? 1.0 : 0.0 };
     shader.uniforms.uWorldSize = { value: WORLD_SIZE };
     shader.uniforms.uWaterLevel = { value: WATER_LEVEL };
     shader.uniforms.uTime = uTime;
@@ -85,6 +99,14 @@ export function createTerrainPbrMaterial(
         uniform sampler2D uRockRoughMap;
         uniform sampler2D uRockNormalMap;
         uniform sampler2D uMicroMap;
+        uniform sampler2D uForestMap;
+        uniform sampler2D uForestNormalMap;
+        uniform sampler2D uForestRoughMap;
+        uniform sampler2D uDirtMap;
+        uniform sampler2D uDirtNormalMap;
+        uniform sampler2D uDirtRoughMap;
+        uniform float uHasForest;
+        uniform float uHasDirt;
         uniform float uWorldSize;
         uniform float uWaterLevel;
         uniform float uTime;
@@ -168,6 +190,25 @@ export function createTerrainPbrMaterial(
 
         vec3 forestFloor = mix(lushMossTurf * 0.78, needleLitter, smoothstep(0.28, 0.72, mMacro * 0.55 + mMid * 0.45));
 
+        // Blend real CC0 scanned Forest Ground 04 (dual-scale rotated to kill tiling!)
+        if (uHasForest > 0.5) {
+          vec3 ffA = texture2D(uForestMap, r9P.xz * 0.085).rgb;
+          vec3 ffB = texture2D(uForestMap, r9UvRot * 0.024).rgb;
+          vec3 ffScan = mix(ffB, ffA, 0.58);
+          forestFloor = mix(forestFloor, ffScan * mix(0.76, 1.12, mMid) * vec3(0.95, 1.02, 0.88), 0.76);
+          meadowCol = mix(meadowCol, ffScan * vec3(0.92, 1.18, 0.74), 0.46);
+        }
+
+        // Blend real CC0 scanned Brown Mud Leaves 01 onto dirt trails & ruts!
+        if (uHasDirt > 0.5) {
+          vec3 dtA = texture2D(uDirtMap, r9P.xz * 0.14).rgb;
+          vec3 dtB = texture2D(uDirtMap, r9UvRot * 0.042).rgb;
+          vec3 dtScan = mix(dtB, dtA, 0.62);
+          gravelRoadCol = mix(gravelRoadCol, dtScan * vec3(1.18, 1.04, 0.88), 0.78);
+          rutDirtCol = mix(rutDirtCol, dtScan * vec3(0.78, 0.66, 0.54), 0.74);
+          shoulderCol = mix(shoulderCol, dtScan * vec3(1.02, 0.94, 0.78), 0.58);
+        }
+
         // Elevation-based biome transition
         vec3 r9Alb = lakeBedCol;
         r9Alb = mix(r9Alb, drySandCol, smoothstep(uWaterLevel - 0.7, uWaterLevel + 0.9, r9Elev));
@@ -236,12 +277,15 @@ export function createTerrainPbrMaterial(
         /* glsl */ `
         #include <roughnessmap_fragment>
         float r9RockRough = r9SampleTriplanar(uRockRoughMap, r9P, r9W, 0.022).g;
+        float r9ForestRough = uHasForest > 0.5 ? texture2D(uForestRoughMap, r9P.xz * 0.085).g : 0.94;
+        float r9DirtRough = uHasDirt > 0.5 ? texture2D(uDirtRoughMap, r9P.xz * 0.14).g : 0.82;
         // Matte moss/turf vs subtly smoother damp soil, pebbles & worn ruts
-        float r9Rough = mix(0.97, 0.82, smoothstep(0.25, 0.80, mFine * 0.5 + moistMix * 0.5));
-        r9Rough = mix(r9Rough, max(0.82, r9RockRough), rockMask);
-        r9Rough = mix(r9Rough, 0.68, ruts * 0.85);
+        float r9Rough = mix(r9ForestRough, 0.80, smoothstep(0.25, 0.80, mFine * 0.5 + moistMix * 0.5));
+        r9Rough = mix(r9Rough, max(0.80, r9RockRough), rockMask);
+        r9Rough = mix(r9Rough, min(r9DirtRough, 0.82), coreRoad * 0.75);
+        r9Rough = mix(r9Rough, 0.64, ruts * 0.85);
         r9Rough = mix(r9Rough, 0.22, wetBand * 0.90); // Glossy wet shoreline catching sky/sun!
-        r9Rough = mix(r9Rough, 0.32, uRainWetness * (0.35 + roadAmt * 0.55 + rockMask * 0.35));
+        r9Rough = mix(r9Rough, 0.30, uRainWetness * (0.35 + roadAmt * 0.55 + rockMask * 0.35));
         roughnessFactor = clamp(r9Rough, 0.18, 0.98);
         `,
       )
@@ -254,10 +298,16 @@ export function createTerrainPbrMaterial(
         float r9DetailFade = 1.0 - smoothstep(105.0, 560.0, r9CamDist) * 0.58;
         vec3 tnX = texture2D(uRockNormalMap, r9P.zy * 0.036).xyz * 2.0 - 1.0;
         vec3 tnY = texture2D(uRockNormalMap, r9P.xz * 0.048).xyz * 2.0 - 1.0;
-        vec3 tnYFine = texture2D(uRockNormalMap, r9P.xz * 0.19).xyz * 2.0 - 1.0;
+        vec3 tnYFine = uHasForest > 0.5
+          ? (texture2D(uForestNormalMap, r9P.xz * 0.085).xyz * 2.0 - 1.0)
+          : (texture2D(uRockNormalMap, r9P.xz * 0.19).xyz * 2.0 - 1.0);
+        if (uHasDirt > 0.5 && coreRoad > 0.05) {
+          vec3 tnDirt = texture2D(uDirtNormalMap, r9P.xz * 0.14).xyz * 2.0 - 1.0;
+          tnYFine = mix(tnYFine, tnDirt, coreRoad * 0.85);
+        }
         vec3 tnZ = texture2D(uRockNormalMap, r9P.xy * 0.036).xyz * 2.0 - 1.0;
-        vec3 triRaw = vec3(0.0, tnX.y, tnX.x) * r9W.x + vec3(tnY.x * 0.65 + tnYFine.x * 0.35, 0.0, tnY.y * 0.65 + tnYFine.y * 0.35) * r9W.y + vec3(tnZ.x, tnZ.y, 0.0) * r9W.z;
-        float nStrength = mix(0.16, 0.36, max(rockMask, roadAmt * 0.55)) * (1.0 - wetBand * 0.72) * r9DetailFade;
+        vec3 triRaw = vec3(0.0, tnX.y, tnX.x) * r9W.x + vec3(tnY.x * 0.42 + tnYFine.x * 0.58, 0.0, tnY.y * 0.42 + tnYFine.y * 0.58) * r9W.y + vec3(tnZ.x, tnZ.y, 0.0) * r9W.z;
+        float nStrength = mix(0.22, 0.42, max(rockMask, roadAmt * 0.65)) * (1.0 - wetBand * 0.72) * r9DetailFade;
         normal = normalize(normal + mat3(viewMatrix) * (triRaw * nStrength));
         `,
       )
@@ -274,7 +324,7 @@ export function createTerrainPbrMaterial(
       );
   };
 
-  material.customProgramCacheKey = () => 'ridge9-terrain-pbr-triplanar-v4';
+  material.customProgramCacheKey = () => 'ridge9-terrain-pbr-triplanar-v5-cc0';
   return {
     material,
     setCloudShadows(strength: number) {

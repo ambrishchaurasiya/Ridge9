@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import './ui/styles.css';
 
 import { SoundEngine } from './audio/soundEngine';
+import { loadCC0Assets } from './engine/assetLoader';
 import { InputManager } from './engine/input';
 import {
   createLightingRig,
@@ -35,11 +36,13 @@ import { SurvivalSystem, type SurvivalState } from './gameplay/survival';
 import { DEFAULT_FOV, LookoutTools } from './gameplay/tools';
 import { createGameOverlays } from './ui/gameOverlays';
 import { createHud, type ObjectiveItem, type TutorialKeyHint } from './ui/hud';
+import { createLoadingScreen } from './ui/loadingScreen';
 import { createMainMenu } from './ui/mainMenu';
 import { createNoteOverlay } from './ui/noteOverlay';
 import { createRadioOverlay } from './ui/radioOverlay';
 import { createSectorMap } from './ui/sectorMap';
 import { createSettingsOverlay } from './ui/settingsOverlay';
+import { createCC0WorldProps } from './world/cc0Props';
 import { createGroundCompound } from './world/compound';
 import { COMPOUND_LAYOUT, SpatialColliderGrid, type ShelterBox } from './world/colliders';
 import { TOWER_DECK_Y, TOWER_POS, getCompassCardinal, getSectorFromWorldXZ } from './world/constants';
@@ -107,6 +110,7 @@ export interface Ridge9DebugHandle {
     summary: ReturnType<AnomalyManager['getSummary']>;
   };
   getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number; mood: string };
+  getAssetStats: () => { cc0Active: boolean; textures: number; hdris: number; models: number; placedProps: number };
   setQualityTier: (tier: QualityTier) => void;
   setDrawDistance: (dd: DrawDistanceTier) => void;
   setAnisotropy: (lv: AnisotropyLevel) => void;
@@ -119,7 +123,7 @@ declare global {
   }
 }
 
-function bootstrap(): void {
+async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
   const uiRoot = document.getElementById('ui-root');
   if (!canvas || !uiRoot) {
@@ -165,21 +169,31 @@ function bootstrap(): void {
     2200,
   );
 
-  // 2. Procedural Texture Library
+  // 2. Editorial Startup Loading Screen + Real CC0 Scanned Assets (with procedural fallback!)
+  const loadingScreen = createLoadingScreen(uiRoot);
   const textures = createProceduralTextureLibrary();
+  const cc0 = await loadCC0Assets(renderer, (progress, label) => {
+    loadingScreen.setProgress(progress, label);
+  });
+  textures.overrideWithCC0(cc0);
 
-  // 3. Dynamic Lighting Rig + PMREM IBL + Sky Dome
+  // 3. Dynamic Lighting Rig + Real Scanned 1K HDRI PMREM IBL + Sky Dome
   const lighting = createLightingRig(
     renderer,
     scene,
     new THREE.Vector3(TOWER_POS.x, TOWER_DECK_Y, TOWER_POS.z),
     TOWER_DECK_Y,
   );
+  lighting.setHdriEnvironments(cc0.hdris);
   const sky = createSkyDome(lighting.sunDirection);
   scene.add(sky.mesh);
 
   // 4. World Geometry
-  const terrain = createTerrainMesh(textures);
+  const terrain = createTerrainMesh(
+    textures,
+    cc0.textures.forest_floor,
+    cc0.textures.dirt_trail,
+  );
   scene.add(terrain.mesh);
 
   const lake = createLake(lighting.sunDirection, lighting.fog.color, lighting.fog.density);
@@ -194,11 +208,14 @@ function bootstrap(): void {
   scene.add(landmarks.group);
 
   const topoMap = generateValheimTopographicMap();
-  const tower = createLookoutTower(textures, topoMap.texture);
+  const tower = createLookoutTower(textures, topoMap.texture, cc0.textures.wool_fabric);
   scene.add(tower.group);
 
   const compound = createGroundCompound(textures, colliderGrid);
   scene.add(compound.group);
+
+  const cc0Props = createCC0WorldProps(cc0, colliderGrid);
+  scene.add(cc0Props.group);
 
   const trailWorld = createTrailMarkersAndSurvivalProps(colliderGrid);
   scene.add(trailWorld.group);
@@ -812,6 +829,7 @@ function bootstrap(): void {
     groundCover.setDrawDistance(DRAW_DISTANCE_RADIUS[settings.drawDistance]);
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     textures.applyAnisotropy(settings.anisotropy, maxAniso);
+    cc0.applyAnisotropy(settings.anisotropy, maxAniso);
     const effAniso = settings.anisotropy === 0 ? 1 : Math.min(settings.anisotropy, maxAniso);
     topoMap.texture.anisotropy = effAniso;
     topoMap.texture.needsUpdate = true;
@@ -1405,6 +1423,15 @@ function bootstrap(): void {
           mood: activePreset.label,
         };
       },
+      getAssetStats() {
+        return {
+          cc0Active: cc0.active,
+          textures: Object.keys(cc0.textures).length,
+          hdris: Object.keys(cc0.hdris).length,
+          models: Object.keys(cc0.models).length,
+          placedProps: cc0Props.propCount,
+        };
+      },
       setQualityTier(tier) {
         applySettings({ ...settings, qualityTier: tier }, false);
       },
@@ -1593,6 +1620,11 @@ function bootstrap(): void {
       tower.update(simTime, lastWeatherState.windStrength, lastWeatherState.rainIntensity);
       tower.setClockMinutes(shiftClock.inGameMinutes);
       compound.update(simTime, lastWeatherState.rainIntensity, activePreset.id === 2 || activePreset.id === 3 || activePreset.id === 5);
+      cc0Props.update(
+        simTime,
+        tower.isDoorOpen() ? Math.min(1.0, 0.35 + lastWeatherState.windStrength * 0.4) : 0.12,
+        activePreset.id === 2 || activePreset.id === 3 || activePreset.id === 5,
+      );
       trailWorld.setBeaconFaultActive(hasActiveBeaconFault());
       trailWorld.setGeneratorFuelLow(lastSurvival.fuelActiveOnShift && lastSurvival.generatorFuel < 32);
       trailWorld.update(simTime);
@@ -1847,13 +1879,17 @@ function bootstrap(): void {
     );
   };
 
-  rafId = requestAnimationFrame(tick);
+  rafId = requestAnimationFrame((t) => {
+    tick(t);
+    loadingScreen.hide();
+  });
 
   window.addEventListener('beforeunload', () => {
     cancelAnimationFrame(rafId);
     if (radioTransmitTimer !== null) window.clearTimeout(radioTransmitTimer);
     resize.dispose();
     input.dispose();
+    loadingScreen.dispose();
     menu.dispose();
     settingsOverlay.dispose();
     radioOverlay.dispose();
@@ -1867,6 +1903,7 @@ function bootstrap(): void {
     groundCover.dispose();
     storyNotes.dispose();
     trailWorld.dispose();
+    cc0Props.dispose();
     compound.dispose();
     tower.dispose();
     topoMap.dispose();
@@ -1875,6 +1912,7 @@ function bootstrap(): void {
     lake.dispose();
     sky.dispose();
     terrain.dispose();
+    cc0.dispose();
     textures.dispose();
     lighting.dispose();
     postProcessing.dispose();
@@ -1884,4 +1922,4 @@ function bootstrap(): void {
   });
 }
 
-bootstrap();
+void bootstrap();

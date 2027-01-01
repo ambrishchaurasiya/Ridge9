@@ -1,10 +1,12 @@
 import * as THREE from 'three';
+import type { LoadedCC0Assets } from '../engine/assetLoader';
 import { fbm2D, mulberry32 } from './noise';
 
 export interface PbrTextureSet {
-  map: THREE.CanvasTexture;
-  roughnessMap: THREE.CanvasTexture;
-  normalMap: THREE.CanvasTexture;
+  map: THREE.Texture;
+  roughnessMap: THREE.Texture;
+  normalMap: THREE.Texture;
+  aoMap?: THREE.Texture;
   dispose: () => void;
 }
 
@@ -25,6 +27,7 @@ export interface ProceduralTextureLibrary {
   pilingWetMap: THREE.CanvasTexture;
   foundationContactMap: THREE.CanvasTexture;
   radioFaceMap: THREE.CanvasTexture;
+  overrideWithCC0: (cc0: LoadedCC0Assets) => void;
   applyAnisotropy: (level: number, maxGpuAnisotropy: number) => void;
   dispose: () => void;
 }
@@ -855,6 +858,46 @@ export function createProceduralTextureLibrary(): ProceduralTextureLibrary {
     pilingWetMap,
     foundationContactMap,
     radioFaceMap,
+    overrideWithCC0(cc0: LoadedCC0Assets) {
+      const swap = (
+        target: PbrTextureSet,
+        src: { map?: THREE.Texture; normalMap?: THREE.Texture; roughnessMap?: THREE.Texture; aoMap?: THREE.Texture } | undefined,
+        repeatX: number,
+        repeatY: number,
+      ) => {
+        if (!src) return;
+        const setRep = (t: THREE.Texture) => {
+          t.wrapS = THREE.RepeatWrapping;
+          t.wrapT = THREE.RepeatWrapping;
+          t.repeat.set(repeatX, repeatY);
+          t.needsUpdate = true;
+        };
+        if (src.map) {
+          target.map = src.map;
+          setRep(target.map);
+        }
+        if (src.roughnessMap) {
+          target.roughnessMap = src.roughnessMap;
+          setRep(target.roughnessMap);
+        }
+        if (src.normalMap) {
+          target.normalMap = src.normalMap;
+          setRep(target.normalMap);
+        }
+        if (src.aoMap) {
+          target.aoMap = src.aoMap;
+          setRep(target.aoMap);
+        }
+      };
+
+      swap(deckWood, cc0.textures.wood_planks, 3, 3);
+      swap(cabinFloorWood, cc0.textures.wood_planks, 2, 2);
+      swap(sidingWood, cc0.textures.cabin_siding, 2, 1);
+      swap(bark, cc0.textures.pine_bark, 1, 3);
+      swap(galvanizedMetal, cc0.textures.corrugated_metal, 2, 2);
+      swap(weatheredConcrete, cc0.textures.concrete_stone, 2, 2);
+      swap(rockDetail, cc0.textures.cliff_rock, 1, 1);
+    },
     applyAnisotropy(level: number, maxGpuAnisotropy: number) {
       const clamped = level <= 0 ? 1 : Math.max(1, Math.min(level, maxGpuAnisotropy));
       const allTex: THREE.Texture[] = [

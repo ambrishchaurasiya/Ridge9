@@ -583,7 +583,11 @@ export interface TerrainBundle {
   dispose: () => void;
 }
 
-export function createTerrainMesh(textures: ProceduralTextureLibrary): TerrainBundle {
+export function createTerrainMesh(
+  textures: ProceduralTextureLibrary,
+  forestFloor?: import('../engine/assetLoader').ScannedPbrSet,
+  dirtTrail?: import('../engine/assetLoader').ScannedPbrSet,
+): TerrainBundle {
   const segments = 260;
   const geometry = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segments, segments);
   geometry.rotateX(-Math.PI / 2);
@@ -597,7 +601,13 @@ export function createTerrainMesh(textures: ProceduralTextureLibrary): TerrainBu
   geometry.computeVertexNormals();
 
   const splatMap = createTerrainSplatMap();
-  const terrainMat = createTerrainPbrMaterial(splatMap, textures.rockDetail, textures.groundMicro);
+  const terrainMat = createTerrainPbrMaterial(
+    splatMap,
+    textures.rockDetail,
+    textures.groundMicro,
+    forestFloor,
+    dirtTrail,
+  );
 
   const mesh = new THREE.Mesh(geometry, terrainMat.material);
   mesh.name = 'ValleyTerrain';

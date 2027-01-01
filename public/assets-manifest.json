@@ -1,0 +1,127 @@
+{
+  "version": "0.9.0",
+  "textures": {
+    "forest_floor": {
+      "map": "./textures/forest_floor/diff.jpg",
+      "normalMap": "./textures/forest_floor/nor_gl.jpg",
+      "roughnessMap": "./textures/forest_floor/rough.jpg",
+      "aoMap": "./textures/forest_floor/ao.jpg"
+    },
+    "cliff_rock": {
+      "map": "./textures/cliff_rock/diff.jpg",
+      "normalMap": "./textures/cliff_rock/nor_gl.jpg",
+      "roughnessMap": "./textures/cliff_rock/rough.jpg",
+      "aoMap": "./textures/cliff_rock/ao.jpg"
+    },
+    "dirt_trail": {
+      "map": "./textures/dirt_trail/diff.jpg",
+      "normalMap": "./textures/dirt_trail/nor_gl.jpg",
+      "roughnessMap": "./textures/dirt_trail/rough.jpg",
+      "aoMap": "./textures/dirt_trail/ao.jpg"
+    },
+    "wood_planks": {
+      "map": "./textures/wood_planks/diff.jpg",
+      "normalMap": "./textures/wood_planks/nor_gl.jpg",
+      "roughnessMap": "./textures/wood_planks/rough.jpg",
+      "aoMap": "./textures/wood_planks/ao.jpg"
+    },
+    "cabin_siding": {
+      "map": "./textures/cabin_siding/diff.jpg",
+      "normalMap": "./textures/cabin_siding/nor_gl.jpg",
+      "roughnessMap": "./textures/cabin_siding/rough.jpg",
+      "aoMap": "./textures/cabin_siding/ao.jpg"
+    },
+    "pine_bark": {
+      "map": "./textures/pine_bark/diff.jpg",
+      "normalMap": "./textures/pine_bark/nor_gl.jpg",
+      "roughnessMap": "./textures/pine_bark/rough.jpg",
+      "aoMap": "./textures/pine_bark/ao.jpg"
+    },
+    "corrugated_metal": {
+      "map": "./textures/corrugated_metal/diff.jpg",
+      "normalMap": "./textures/corrugated_metal/nor_gl.jpg",
+      "roughnessMap": "./textures/corrugated_metal/rough.jpg",
+      "aoMap": "./textures/corrugated_metal/ao.jpg"
+    },
+    "concrete_stone": {
+      "map": "./textures/concrete_stone/diff.jpg",
+      "normalMap": "./textures/concrete_stone/nor_gl.jpg",
+      "roughnessMap": "./textures/concrete_stone/rough.jpg",
+      "aoMap": "./textures/concrete_stone/ao.jpg"
+    },
+    "wool_fabric": {
+      "map": "./textures/wool_fabric/diff.jpg",
+      "normalMap": "./textures/wool_fabric/nor_gl.jpg",
+      "roughnessMap": "./textures/wool_fabric/rough.jpg",
+      "aoMap": "./textures/wool_fabric/ao.jpg"
+    }
+  },
+  "hdris": {
+    "sunset": "./hdri/sunset.hdr",
+    "twilight": "./hdri/twilight.hdr",
+    "night": "./hdri/night.hdr",
+    "overcast": "./hdri/overcast.hdr"
+  },
+  "models": {
+    "rock_boulder_a": {
+      "url": "./models/rock_boulder_a/rock_09_1k.gltf",
+      "role": "nature",
+      "id": "rock_09"
+    },
+    "rock_boulder_b": {
+      "url": "./models/rock_boulder_b/rock_face_01_1k.gltf",
+      "role": "nature",
+      "id": "rock_face_01"
+    },
+    "fallen_branches": {
+      "url": "./models/fallen_branches/dry_branches_medium_01_1k.gltf",
+      "role": "nature",
+      "id": "dry_branches_medium_01"
+    },
+    "forest_fern": {
+      "url": "./models/forest_fern/fern_02_1k.gltf",
+      "role": "nature",
+      "id": "fern_02"
+    },
+    "forest_shrub": {
+      "url": "./models/forest_shrub/shrub_sorrel_01_1k.gltf",
+      "role": "nature",
+      "id": "shrub_sorrel_01"
+    },
+    "wooden_lantern": {
+      "url": "./models/wooden_lantern/wooden_lantern_01_1k.gltf",
+      "role": "prop",
+      "id": "wooden_lantern_01"
+    },
+    "wooden_crate": {
+      "url": "./models/wooden_crate/wooden_crate_01_1k.gltf",
+      "role": "prop",
+      "id": "wooden_crate_01"
+    },
+    "barrel": {
+      "url": "./models/barrel/Barrel_01_1k.gltf",
+      "role": "prop",
+      "id": "Barrel_01"
+    },
+    "wooden_stool": {
+      "url": "./models/wooden_stool/wooden_stool_01_1k.gltf",
+      "role": "prop",
+      "id": "wooden_stool_01"
+    },
+    "wooden_bucket": {
+      "url": "./models/wooden_bucket/wooden_bucket_01_1k.gltf",
+      "role": "prop",
+      "id": "wooden_bucket_01"
+    },
+    "metal_toolbox": {
+      "url": "./models/metal_toolbox/metal_toolbox_1k.gltf",
+      "role": "prop",
+      "id": "metal_toolbox"
+    },
+    "hatchet": {
+      "url": "./models/hatchet/hatchet_1k.gltf",
+      "role": "prop",
+      "id": "hatchet"
+    }
+  }
+}
