@@ -622,6 +622,7 @@ async function bootstrap(): Promise<void> {
       radioTransmitTimer = null;
     }
     const def = shiftClock.start(shiftId);
+    sound.stopDawnTheme();
     anomalyManager.reset(shiftId === 'tutorial' ? 6 : 12);
     survival.reset(shiftId);
     fuelWarningShown = false;
@@ -829,6 +830,7 @@ async function bootstrap(): Promise<void> {
       window.clearTimeout(radioTransmitTimer);
       radioTransmitTimer = null;
     }
+    sound.stopDawnTheme();
     anomalyManager.clearAll();
     shiftClock.reset();
     tools.reset();

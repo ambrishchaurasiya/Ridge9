@@ -78,9 +78,12 @@ export class SoundEngine {
   private manifestLoaded = false;
   private customBuffers = new Map<OptionalAudioKey, AudioBuffer>();
   private customWindGain: GainNode | null = null;
+  private customWindFilter: BiquadFilterNode | null = null;
   private customRainGain: GainNode | null = null;
   private customCricketsGain: GainNode | null = null;
   private customMenuGain: GainNode | null = null;
+  private activeDawnSource: AudioBufferSourceNode | null = null;
+  private activeDawnGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
   private brownBuffer: AudioBuffer | null = null;
@@ -231,14 +234,24 @@ export class SoundEngine {
     src.loop = true;
     const g = this.ctx.createGain();
     g.gain.value = 0;
-    src.connect(g);
+
+    if (key === 'wind_loop') {
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = 14000;
+      filt.Q.value = 0.5;
+      src.connect(filt);
+      filt.connect(g);
+      this.customWindFilter = filt;
+      this.customWindGain = g;
+    } else {
+      src.connect(g);
+      if (key === 'rain_loop') this.customRainGain = g;
+      else if (key === 'crickets_loop') this.customCricketsGain = g;
+      else if (key === 'menu_theme') this.customMenuGain = g;
+    }
     g.connect(this.ambienceGain);
     src.start();
-
-    if (key === 'wind_loop') this.customWindGain = g;
-    else if (key === 'rain_loop') this.customRainGain = g;
-    else if (key === 'crickets_loop') this.customCricketsGain = g;
-    else if (key === 'menu_theme') this.customMenuGain = g;
   }
 
   private playCustomOneShot(key: OptionalAudioKey, volume = 0.8): boolean {
@@ -462,6 +475,10 @@ export class SoundEngine {
 
     if (this.customWindGain) {
       this.customWindGain.gain.setTargetAtTime(Math.min(0.65, windVol * 2.8), now, 0.22);
+      const realCutoff = state.insideCabin
+        ? 580 + state.windStrength * 260
+        : 12000 + state.windStrength * 6000;
+      this.customWindFilter?.frequency.setTargetAtTime(realCutoff, now, 0.25);
       this.windGain?.gain.setTargetAtTime(0, now, 0.2);
     } else {
       this.windGain?.gain.setTargetAtTime(windVol, now, 0.22);
@@ -896,9 +913,47 @@ export class SoundEngine {
     clunk.stop(now + 0.05);
   }
 
+  public stopDawnTheme(): void {
+    const src = this.activeDawnSource;
+    const g = this.activeDawnGain;
+    this.activeDawnSource = null;
+    this.activeDawnGain = null;
+    if (!src || !g || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    try {
+      g.gain.cancelScheduledValues(now);
+      g.gain.setValueAtTime(g.gain.value, now);
+      g.gain.linearRampToValueAtTime(0.0001, now + 0.65);
+      src.stop(now + 0.7);
+    } catch {
+      // Source may have already finished naturally
+    }
+  }
+
   public playDawnChord(): void {
     if (!this.ctx || !this.sfxGain) return;
-    if (this.playCustomOneShot('dawn_theme', 0.55)) return;
+    const dawnBuf = this.customBuffers.get('dawn_theme');
+    if (dawnBuf && this.ambienceGain) {
+      this.stopDawnTheme();
+      const src = this.ctx.createBufferSource();
+      src.buffer = dawnBuf;
+      const g = this.ctx.createGain();
+      const now = this.ctx.currentTime;
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.55, now + 0.8);
+      src.connect(g);
+      g.connect(this.ambienceGain);
+      src.onended = () => {
+        if (this.activeDawnSource === src) {
+          this.activeDawnSource = null;
+          this.activeDawnGain = null;
+        }
+      };
+      src.start(now);
+      this.activeDawnSource = src;
+      this.activeDawnGain = g;
+      return;
+    }
     const now = this.ctx.currentTime;
     const notes = [174.61, 220.0, 261.63, 329.63, 392.0];
     notes.forEach((f, i) => {
