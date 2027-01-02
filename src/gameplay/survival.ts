@@ -20,6 +20,7 @@ export interface SurvivalUpdateInput {
   inVehicleCab: boolean;
   nearHeatSource: boolean; // Cabin woodstove, lit campfire, or North cabin porch brazier
   insideTowerCabin: boolean;
+  warmthDrainMult?: number; // From Heated Cab & Winter Coat upgrade (0.24..1.0)
 }
 
 /**
@@ -69,6 +70,7 @@ export class SurvivalSystem {
   public update(inp: SurvivalUpdateInput): SurvivalState {
     const dt = Math.min(inp.dt, 0.05);
     const fuelActiveOnShift = this.isFuelActive(inp.shiftId);
+    const chillMult = inp.warmthDrainMult ?? 1.0;
 
     // 1. Warmth simulation
     const isColdMood = inp.moodId === 2 || inp.moodId === 3 || inp.moodId === 5;
@@ -82,12 +84,12 @@ export class SurvivalSystem {
       this.warmth = Math.min(100, this.warmth + dt * (isColdMood ? 3.2 : 6.0));
       warmingActive = true;
     } else if (inp.inVehicleCab) {
-      // Sheltered inside 4x4 cab — very gentle chill during storms only
-      const cabRate = inp.rainIntensity > 0.35 ? -0.35 : 0.65;
+      // Sheltered inside 4x4 cab — gentle chill during storms (reduced heavily by Heated Cab!)
+      const cabRate = inp.rainIntensity > 0.35 ? -0.35 * chillMult : 0.65 + (1 - chillMult) * 1.4;
       this.warmth = Math.max(0, Math.min(100, this.warmth + dt * cabRate));
     } else if (isColdMood || inp.rainIntensity > 0.25) {
       // Cold night air + storm rain drain warmth outdoors
-      const drain = (inp.moodId === 5 ? 1.85 : inp.moodId === 3 ? 1.15 : 0.72) + inp.rainIntensity * 2.15;
+      const drain = ((inp.moodId === 5 ? 1.85 : inp.moodId === 3 ? 1.15 : 0.72) + inp.rainIntensity * 2.15) * chillMult;
       this.warmth = Math.max(0, this.warmth - dt * drain);
     } else {
       // Mild Golden Sunset / Dawn

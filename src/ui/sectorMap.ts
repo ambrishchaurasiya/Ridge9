@@ -12,6 +12,8 @@ export interface SectorMapLiveState {
   collectedNoteIds?: string[];
   objectiveX?: number;
   objectiveZ?: number;
+  objectiveLabel?: string;
+  poweredOutposts?: Array<{ id: string; x: number; z: number; name: string }>;
 }
 
 export interface SectorMapController {
@@ -107,9 +109,13 @@ export function createSectorMap(
   svgWrap.style.inset = '0';
   svgWrap.innerHTML = `
     <svg viewBox="0 0 400 400" class="topo-map-overlay-svg" aria-label="Live Map Markers">
+      <line id="map-route-line" x1="200" y1="200" x2="200" y2="200"
+        stroke="#ffcb6b" stroke-width="2.2" stroke-dasharray="6 4" stroke-linecap="round" opacity="0.88" style="display:none;" />
+      <g id="map-powered-layer"></g>
       <g id="map-obj-marker" style="display:none;">
-        <circle cx="0" cy="0" r="14" fill="rgba(232,75,58,0.18)" stroke="#e84b3a" stroke-width="1.8" class="map-obj-pulse" />
-        <circle cx="0" cy="0" r="4" fill="#ff6a54" stroke="#fff3e0" stroke-width="1" />
+        <circle cx="0" cy="0" r="14" fill="rgba(255,190,72,0.22)" stroke="#ffcb6b" stroke-width="2" class="map-obj-pulse" />
+        <circle cx="0" cy="0" r="4.5" fill="#ffb83e" stroke="#fff3e0" stroke-width="1.2" />
+        <text id="map-obj-label" y="-17" text-anchor="middle" fill="#ffe5ba" font-size="9" font-weight="bold" font-family="IBM Plex Mono, monospace" paint-order="stroke" stroke="#111619" stroke-width="3"></text>
       </g>
       <g id="map-notes-layer"></g>
       <g id="map-jeep-marker" transform="translate(200, 200)">
@@ -130,8 +136,9 @@ export function createSectorMap(
   legend.innerHTML = `
     <span><i class="lg-dot lg-player"></i>YOU</span>
     <span><i class="lg-dot lg-jeep"></i>4×4</span>
+    <span><i class="lg-dot lg-obj" style="background:#ffcb6b;"></i>DEST</span>
+    <span><i class="lg-dot" style="background:#66e08a;border-radius:50%;"></i>POWER ON</span>
     <span><i class="lg-dot lg-note"></i>NOTE</span>
-    <span><i class="lg-dot lg-obj"></i>ALERT</span>
   `;
 
   const footer = document.createElement('div');
@@ -146,10 +153,14 @@ export function createSectorMap(
   const kickerEl = header.querySelector('#map-kicker') as HTMLElement | null;
   const playerEl = svgWrap.querySelector('#map-player-marker') as SVGGElement | null;
   const jeepEl = svgWrap.querySelector('#map-jeep-marker') as SVGGElement | null;
+  const routeLine = svgWrap.querySelector('#map-route-line') as SVGLineElement | null;
+  const poweredLayer = svgWrap.querySelector('#map-powered-layer') as SVGGElement | null;
   const notesLayer = svgWrap.querySelector('#map-notes-layer') as SVGGElement | null;
   const objEl = svgWrap.querySelector('#map-obj-marker') as SVGGElement | null;
+  const objLabelEl = svgWrap.querySelector('#map-obj-label') as SVGTextElement | null;
 
   let lastNoteKey = '';
+  let lastPoweredKey = '';
   let lastState: SectorMapLiveState = { playerX: 0, playerZ: 0, headingDeg: 0, sector: 'A3' };
 
   const toSvg = (wx: number, wz: number): [number, number] => {
@@ -175,8 +186,37 @@ export function createSectorMap(
         const [ox, oy] = toSvg(st.objectiveX, st.objectiveZ);
         objEl.style.display = 'inline';
         objEl.setAttribute('transform', `translate(${ox.toFixed(1)}, ${oy.toFixed(1)})`);
+        if (objLabelEl) {
+          objLabelEl.textContent = st.objectiveLabel ? st.objectiveLabel.toUpperCase() : '';
+        }
+        if (routeLine) {
+          routeLine.style.display = 'inline';
+          routeLine.setAttribute('x1', px.toFixed(1));
+          routeLine.setAttribute('y1', py.toFixed(1));
+          routeLine.setAttribute('x2', ox.toFixed(1));
+          routeLine.setAttribute('y2', oy.toFixed(1));
+        }
       } else {
         objEl.style.display = 'none';
+        if (routeLine) routeLine.style.display = 'none';
+      }
+    }
+    if (poweredLayer) {
+      const list = st.poweredOutposts ?? [];
+      const pKey = `${viewMode}:${list.map((o) => o.id).join(',')}`;
+      if (pKey !== lastPoweredKey) {
+        lastPoweredKey = pKey;
+        const ext = viewMode === 'world' ? OUTER_WORLD_HALF : SECTOR_EXTENT;
+        poweredLayer.innerHTML = list
+          .filter((o) => viewMode === 'world' || (Math.abs(o.x) <= ext && Math.abs(o.z) <= ext))
+          .map((o) => {
+            const [ox, oy] = toSvg(o.x, o.z);
+            return `<g transform="translate(${ox.toFixed(1)}, ${oy.toFixed(1)})">
+              <circle r="7.5" fill="rgba(102,224,138,0.24)" stroke="#66e08a" stroke-width="1.6"/>
+              <circle r="2.8" fill="#a8f0b0"/>
+            </g>`;
+          })
+          .join('');
       }
     }
     if (notesLayer && st.collectedNoteIds) {
@@ -213,6 +253,7 @@ export function createSectorMap(
     worldBtn.style.color = isWorld ? '#ffe5ba' : '';
     if (isWorld && worldDataUrl) worldImg.src = worldDataUrl;
     lastNoteKey = '';
+    lastPoweredKey = '';
     renderMarkers(lastState);
   };
 

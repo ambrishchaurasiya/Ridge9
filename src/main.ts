@@ -24,7 +24,7 @@ import {
 } from './engine/settings';
 import { AnomalyManager } from './gameplay/anomalyManager';
 import { PlayerController } from './gameplay/playerController';
-import { loadSavedGame, saveGame } from './gameplay/saveSystem';
+import { loadSavedGame, saveGame, type GameMode } from './gameplay/saveSystem';
 import {
   SHIFT_ORDER,
   ShiftClock,
@@ -32,10 +32,28 @@ import {
   saveEndlessRecord,
   type ShiftId,
 } from './gameplay/shiftClock';
+import {
+  CARGO_DEFS,
+  getContractDestinations,
+  timeModeToMoodId,
+  type DeliveryContract,
+} from './gameplay/deliveryContracts';
+import { type SecretDef } from './gameplay/secrets';
+import {
+  createDefaultUpgrades,
+  getNextUpgradeCost,
+  getWarmthDrainMult,
+  normalizeUpgrades,
+  type UpgradeId,
+  type UpgradeLevels,
+} from './gameplay/upgrades';
 import { SurvivalSystem, type SurvivalState } from './gameplay/survival';
 import { DEFAULT_FOV, LookoutTools } from './gameplay/tools';
+import { createCareerHud } from './ui/careerHud';
 import { createGameOverlays } from './ui/gameOverlays';
+import { createGarageOverlay } from './ui/garageOverlay';
 import { createHud, type ObjectiveItem, type TutorialKeyHint } from './ui/hud';
+import { createJobBoardOverlay } from './ui/jobBoardOverlay';
 import { createLoadingScreen } from './ui/loadingScreen';
 import { createMainMenu } from './ui/mainMenu';
 import { createNoteOverlay } from './ui/noteOverlay';
@@ -64,10 +82,12 @@ import { createChunkManager, type ChunkStats } from './world/chunkManager';
 import { createGroundCompound } from './world/compound';
 import { COMPOUND_LAYOUT, SpatialColliderGrid, type ShelterBox } from './world/colliders';
 import { TOWER_DECK_Y, TOWER_POS, getCompassCardinal, getSectorFromWorldXZ } from './world/constants';
+import { createDeliveryBeacon } from './world/deliveryBeacon';
 import { createGroundCover } from './world/groundCover';
 import { createLake } from './world/lake';
 import { createLandmarks } from './world/landmarks';
 import { createProceduralTextureLibrary } from './world/proceduralTextures';
+import { createSecretsWorld } from './world/secretsWorld';
 import { DEFAULT_WORLD_SEED, generateRandomSeed, getWorldSeed, setWorldSeed } from './world/seed';
 import { createSkyDome } from './world/sky';
 import { STORY_NOTES, createStoryNotesWorld, getDispatchIntroForShift, type StoryNoteDef } from './world/storyNotes';
@@ -84,7 +104,16 @@ import { createWeatherSystem } from './world/weather';
 import { createSeededWorldMapDataUrl } from './world/worldAtlasMap';
 
 type GamePhase = 'menu' | 'playing' | 'paused' | 'summary' | 'failed';
-type WorldInteractableId = CabinInteractableId | 'jeep' | 'note' | 'jerry_can' | 'generator_refuel' | 'radio_reset';
+type WorldInteractableId =
+  | CabinInteractableId
+  | 'jeep'
+  | 'jeep_refuel'
+  | 'note'
+  | 'secret'
+  | 'jerry_can'
+  | 'generator_refuel'
+  | 'garage_shed'
+  | 'radio_reset';
 
 export interface Ridge9DebugHandle {
   setPose: (x: number, z: number, headingDeg: number, pitchDeg: number) => void;
@@ -99,6 +128,25 @@ export interface Ridge9DebugHandle {
   setFpsVisible: (visible: boolean) => void;
   setMenuVisible: (visible: boolean) => void;
   startShift: (id: ShiftId, seed?: string) => void;
+  startCareer: (seed?: string) => void;
+  openJobBoard: (open: boolean) => void;
+  openGarage: (open: boolean) => void;
+  acceptContract: (contract: DeliveryContract) => void;
+  completeActiveContract: () => void;
+  setCareerCash: (amount: number) => void;
+  buyUpgrade: (id: UpgradeId) => boolean;
+  collectSecret: (id?: string) => boolean;
+  setJeepFuel: (pct: number) => void;
+  getCareerState: () => {
+    mode: GameMode;
+    cash: number;
+    deliveriesCompleted: number;
+    upgrades: UpgradeLevels;
+    poweredOutposts: string[];
+    foundSecrets: string[];
+    activeContract: DeliveryContract | null;
+    jeepFuel: number;
+  };
   spawnEvent: (id: string) => string | null;
   clearEvents: () => void;
   tripBreaker: (surgeGreen?: boolean) => void;
@@ -260,6 +308,12 @@ async function bootstrap(): Promise<void> {
   const storyNotes = createStoryNotesWorld();
   scene.add(storyNotes.group);
 
+  const deliveryBeacon = createDeliveryBeacon();
+  scene.add(deliveryBeacon.group);
+
+  const secretsWorld = createSecretsWorld();
+  scene.add(secretsWorld.group);
+
   const groundCover = createGroundCover();
   scene.add(groundCover.group);
 
@@ -342,6 +396,15 @@ async function bootstrap(): Promise<void> {
   const shiftClock = new ShiftClock();
 
   let gamePhase: GamePhase = 'menu';
+  let gameMode: GameMode = 'career';
+  let careerCash = 100;
+  let deliveriesCompleted = 0;
+  let upgrades: UpgradeLevels = createDefaultUpgrades();
+  let poweredOutposts = new Set<string>();
+  let foundSecrets = new Set<string>();
+  let activeContract: DeliveryContract | null = null;
+  let contractFogDensityOverride: number | null = null;
+  let lastJoltSfxTime = 0;
   let simTime = 0; // Frozen completely when gamePhase === 'paused'!
   let powerOnline = true;
   let surgeGreen = false;
@@ -494,10 +557,219 @@ async function bootstrap(): Promise<void> {
   };
   selectMood(1, false);
 
+  const isNearRidge9Garage = () => Math.hypot(jeep.position.x, jeep.position.z) < 44;
+
+  const syncOutpostPowerVisuals = () => {
+    deliveryBeacon.setPoweredOutposts(poweredOutposts, getContractDestinations());
+  };
+
+  const syncVehicleCareerState = () => {
+    const isCareer = gameMode === 'career';
+    jeep.setUpgradeLevels(isCareer ? upgrades : createDefaultUpgrades());
+    if (isCareer && activeContract) {
+      jeep.setActiveCargo(activeContract.cargoId);
+      jeep.setCareerPhysics({
+        fuelActive: true,
+        cargoMass: CARGO_DEFS[activeContract.cargoId].massFactor,
+        roadRoughness: activeContract.conditions.roadRoughness,
+        mudSnowSlip: activeContract.conditions.mudSnowSlip,
+        onJolt: (strength) => {
+          if (!activeContract || gameMode !== 'career') return;
+          const dmgMult = CARGO_DEFS[activeContract.cargoId].fragility;
+          const loss = Math.max(0.5, strength * 8.5 * dmgMult);
+          activeContract.integrity = Math.max(0, activeContract.integrity - loss);
+          if (simTime - lastJoltSfxTime > 0.35) {
+            lastJoltSfxTime = simTime;
+            sound.playLandingThud('ground', Math.min(1, 0.35 + strength * 0.65));
+          }
+        },
+      });
+    } else {
+      jeep.setActiveCargo(null);
+      jeep.setCareerPhysics({
+        fuelActive: isCareer,
+        cargoMass: 1.0,
+        roadRoughness: 0,
+        mudSnowSlip: 0,
+        onJolt: undefined,
+      });
+    }
+  };
+
+  let gameOverlaysRef: {
+    setSeedLabel: (seed: string) => void;
+    setPauseMode: (mode: 'career' | 'explore', hasActiveJob: boolean) => void;
+  } | null = null;
+
+  const careerHud = createCareerHud(uiRoot, {
+    onNextJob: () => {
+      openJobBoardOverlay(true);
+    },
+    onContinueFree: () => {
+      if (gamePhase === 'playing') input.requestPointerLock();
+    },
+  });
+
+  const acceptContract = (contract: DeliveryContract) => {
+    gameMode = 'career';
+    activeContract = { ...contract, integrity: 100 };
+    const mood = timeModeToMoodId(contract.conditions.timeOfDay);
+    selectMood(mood, false);
+    weather.setWeatherOverride(contract.conditions.weather);
+    contractFogDensityOverride = 0.00048 + (contract.conditions.fogDensity / 100) * 0.00215;
+    deliveryBeacon.setTarget(contract.destX, contract.destZ, true);
+    syncVehicleCareerState();
+    gameOverlaysRef?.setPauseMode('career', true);
+    hud.showToast(
+      `Contract ${contract.contractCode}: ${CARGO_DEFS[contract.cargoId].name} → ${contract.destinationName}`,
+      3600,
+    );
+    if (gamePhase === 'playing') input.requestPointerLock();
+  };
+
+  const cancelContractAndReturnToGarage = () => {
+    activeContract = null;
+    contractFogDensityOverride = null;
+    deliveryBeacon.setTarget(0, 0, false);
+    weather.setWeatherOverride('auto');
+    jeep.setPose(COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z, COMPOUND_LAYOUT.jeepBay.rotY, false);
+    jeep.setFuelPercent(100);
+    colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
+    syncVehicleCareerState();
+    gameOverlaysRef?.setPauseMode(gameMode, false);
+    hud.showToast('Contract cancelled — 4×4 returned & refueled at Ridge 9.', 2800);
+  };
+
+  const completeActiveContract = () => {
+    if (!activeContract) return;
+    const c = activeContract;
+    const cargo = CARGO_DEFS[c.cargoId];
+    const integ = Math.max(0, Math.min(100, c.integrity));
+    const maxPenalty = Math.round((c.basePay + c.riskBonus) * 0.45);
+    const damagePenalty = Math.round(((100 - integ) / 100) * maxPenalty);
+    const netPay = Math.max(25, c.basePay + c.riskBonus - damagePenalty);
+    const wasPowered = poweredOutposts.has(c.destinationId);
+
+    careerCash += netPay;
+    deliveriesCompleted += 1;
+    poweredOutposts.add(c.destinationId);
+    syncOutpostPowerVisuals();
+
+    activeContract = null;
+    contractFogDensityOverride = null;
+    deliveryBeacon.setTarget(0, 0, false);
+    weather.setWeatherOverride('auto');
+    syncVehicleCareerState();
+    gameOverlaysRef?.setPauseMode('career', false);
+
+    sound.playDawnChord();
+    input.exitPointerLock();
+    careerHud.showDeliveryComplete({
+      destinationName: c.destinationName,
+      cargoName: cargo.name,
+      basePay: c.basePay,
+      riskBonus: c.riskBonus,
+      damagePenalty,
+      netPay,
+      totalCash: careerCash,
+      deliveriesCompleted,
+      outpostPoweredNew: !wasPowered,
+    });
+    saveCurrentGame();
+  };
+
+  const buyUpgrade = (id: UpgradeId): boolean => {
+    const cost = getNextUpgradeCost(id, upgrades[id]);
+    if (cost === null || careerCash < cost) return false;
+    careerCash -= cost;
+    upgrades[id] += 1;
+    syncVehicleCareerState();
+    garage.sync(careerCash, upgrades, jeep.getState().fuelPercent, isNearRidge9Garage());
+    saveCurrentGame();
+    hud.showToast(`Installed ${id} Lv ${upgrades[id]}/3`, 2200);
+    return true;
+  };
+
+  const refuelJeepFreeAtGarage = () => {
+    if (!isNearRidge9Garage()) return;
+    jeep.setFuelPercent(100);
+    sound.playFuelPour();
+    garage.sync(careerCash, upgrades, 100, true);
+    hud.showToast('4×4 tank refueled to 100% (FREE)', 2000);
+  };
+
+  const collectSecret = (def: SecretDef): boolean => {
+    if (foundSecrets.has(def.id)) return false;
+    foundSecrets.add(def.id);
+    careerCash += def.reward;
+    secretsWorld.setFound(foundSecrets);
+    sound.playNotePickup();
+    careerHud.showSecretFound(def, foundSecrets.size, secretsWorld.secrets.length);
+    saveCurrentGame();
+    return true;
+  };
+
+  const jobBoard = createJobBoardOverlay(uiRoot, {
+    onAcceptContract: (c) => acceptContract(c),
+    onCancelContract: () => cancelContractAndReturnToGarage(),
+    onClose: () => {
+      if (gamePhase === 'playing') input.requestPointerLock();
+    },
+    onUiClick: () => sound.playUiClick(),
+  });
+
+  const garage = createGarageOverlay(uiRoot, {
+    onBuyUpgrade: (id) => buyUpgrade(id),
+    onRefuelFree: () => refuelJeepFreeAtGarage(),
+    onClose: () => {
+      if (gamePhase === 'playing') input.requestPointerLock();
+    },
+    onUiClick: () => sound.playUiClick(),
+  });
+
+  const openJobBoardOverlay = (forceOpen?: boolean) => {
+    if (gameMode !== 'career' || gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+    const shouldOpen = forceOpen ?? !jobBoard.isOpen();
+    if (!shouldOpen) {
+      jobBoard.close();
+      input.requestPointerLock();
+      return;
+    }
+    garage.close();
+    radioOverlay.close();
+    sectorMap.close();
+    noteOverlay.close();
+    careerHud.hideDeliveryComplete();
+    input.exitPointerLock();
+    sound.playUiClick();
+    jobBoard.open(getWorldSeed(), careerCash, activeContract);
+  };
+
+  const openGarageOverlay = (forceOpen?: boolean) => {
+    if (gameMode !== 'career' || gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+    const shouldOpen = forceOpen ?? !garage.isOpen();
+    if (!shouldOpen) {
+      garage.close();
+      input.requestPointerLock();
+      return;
+    }
+    jobBoard.close();
+    radioOverlay.close();
+    sectorMap.close();
+    noteOverlay.close();
+    careerHud.hideDeliveryComplete();
+    input.exitPointerLock();
+    sound.playUiClick();
+    garage.open(careerCash, upgrades, jeep.getState().fuelPercent, isNearRidge9Garage());
+  };
+
   const closeActiveModalsAndLock = () => {
     radioOverlay.close();
     sectorMap.close();
     noteOverlay.close();
+    jobBoard.close();
+    garage.close();
+    careerHud.hideDeliveryComplete();
     gameOverlays.hidePause();
     if (gamePhase === 'paused') {
       gamePhase = 'playing';
@@ -510,12 +782,14 @@ async function bootstrap(): Promise<void> {
     if (gamePhase === 'playing') input.requestPointerLock();
   }, topoMap.dataUrl);
 
-  let gameOverlaysRef: { setSeedLabel: (seed: string) => void } | null = null;
   const applyWorldSeedAndRefresh = (seedInput: string): string => {
     const { seed } = setWorldSeed(seedInput);
     chunkManager.rebuildForNewSeed(colliderGrid);
     const atlasUrl = createSeededWorldMapDataUrl(512);
     sectorMap.refreshWorldMap(atlasUrl, seed);
+    secretsWorld.refreshForSeed(foundSecrets);
+    jobBoard.refreshBoard(seed);
+    syncOutpostPowerVisuals();
     gameOverlaysRef?.setSeedLabel(seed);
     if (import.meta.env.DEV) {
       const pois = getWorldPois();
@@ -620,6 +894,7 @@ async function bootstrap(): Promise<void> {
     const ok = saveGame({
       version: 1,
       savedAt: new Date().toISOString(),
+      mode: gameMode,
       worldSeed: getWorldSeed(),
       shiftId: shiftClock.currentShift.id,
       elapsedSeconds: shiftClock.elapsedSeconds,
@@ -645,6 +920,15 @@ async function bootstrap(): Promise<void> {
         heading: js.heading,
         headlightsOn: js.headlightsOn,
         inVehicle,
+        fuel: js.fuelPercent,
+      },
+      career: {
+        cash: careerCash,
+        deliveriesCompleted,
+        upgrades: { ...upgrades },
+        poweredOutposts: Array.from(poweredOutposts),
+        foundSecrets: Array.from(foundSecrets),
+        activeContract: activeContract ? { ...activeContract, conditions: { ...activeContract.conditions } } : null,
       },
       survival: {
         warmth: survival.warmth,
@@ -662,6 +946,91 @@ async function bootstrap(): Promise<void> {
     });
     hud.showToast(ok ? 'Game Saved' : 'Save failed — storage unavailable', 2400);
     menu.refreshRecords();
+  };
+
+  const startCareer = (worldSeed?: string) => {
+    if (radioTransmitTimer !== null) {
+      window.clearTimeout(radioTransmitTimer);
+      radioTransmitTimer = null;
+    }
+    sound.stopDawnTheme();
+    gameMode = 'career';
+    exploreMode = false;
+    exploreWeatherMode = 'auto';
+    weather.setWeatherOverride('auto');
+    sandboxHud.setActive(false);
+
+    careerCash = 100;
+    deliveriesCompleted = 0;
+    upgrades = createDefaultUpgrades();
+    poweredOutposts = new Set<string>();
+    foundSecrets = new Set<string>();
+    activeContract = null;
+    contractFogDensityOverride = null;
+
+    if (worldSeed !== undefined) {
+      applyWorldSeedAndRefresh(worldSeed);
+    } else {
+      secretsWorld.refreshForSeed(foundSecrets);
+      jobBoard.refreshBoard(getWorldSeed());
+      syncOutpostPowerVisuals();
+    }
+    deliveryBeacon.setTarget(0, 0, false);
+
+    chunkManager.setRingRadius(
+      settings.qualityTier === 'low' ? 2 : settings.qualityTier === 'ultra' ? 4 : 3,
+    );
+    anomalyManager.clearAll();
+    shiftClock.start('tutorial');
+    shiftClock.active = false;
+    survival.reset('tutorial');
+    fuelWarningShown = false;
+    trailWorld.fuelCans.forEach((c) => trailWorld.setFuelCanCollected(c.id, false));
+    storyNotes.setCollected(survival.collectedNotes);
+    tools.reset();
+    debugZoomOverride = null;
+    input.state.zoomHeld = false;
+    setPowerState(true, false);
+    tower.setDoorOpen(true);
+    compound.setCampfireLit(true);
+    openingDispatchTimer = -1;
+
+    inVehicle = false;
+    jeepLookYaw = 0;
+    jeepLookPitch = -0.04;
+    jeep.setPose(COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z, COMPOUND_LAYOUT.jeepBay.rotY, false);
+    jeep.setFuelPercent(100);
+    colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
+    sound.updateVehicleAudio(false, 0, 0, false);
+    syncVehicleCareerState();
+    syncWeatherShelters();
+
+    // Spawn player on flat Ridge 9 apron looking eye-level toward the 4×4 pickup!
+    const px = COMPOUND_LAYOUT.jeepBay.x - 4.0;
+    const pz = COMPOUND_LAYOUT.jeepBay.z + 1.8;
+    const py = Math.max(getWorldHeight(px, pz), getWorldHeight(COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z));
+    const lookDeg = ((Math.atan2(COMPOUND_LAYOUT.jeepBay.x - px, -(COMPOUND_LAYOUT.jeepBay.z - pz)) * 180) / Math.PI + 360) % 360;
+    player.setFullPose(px, py, pz, lookDeg, -2, false);
+
+    gamePhase = 'playing';
+    gameOverlaysRef?.setPauseMode('career', false);
+    sound.setPaused(false);
+    selectMood(1, false);
+
+    menu.setVisible(false);
+    radioOverlay.close();
+    sectorMap.close();
+    noteOverlay.close();
+    jobBoard.close();
+    garage.close();
+    careerHud.hideDeliveryComplete();
+    gameOverlays.hidePause();
+    gameOverlays.hideEndScreens();
+
+    sound.unlock();
+    input.requestPointerLock();
+    hud.showToast('Career Started · Press [J] Job Board · [U] 4×4 Garage', 3600);
+    saveCurrentGame();
   };
 
   const startShift = (shiftId: ShiftId, worldSeed?: string) => {
@@ -731,14 +1100,43 @@ async function bootstrap(): Promise<void> {
   const continueSavedShift = () => {
     const save = loadSavedGame();
     if (!save) return;
-    applyWorldSeedAndRefresh(save.worldSeed ?? DEFAULT_WORLD_SEED);
     if (radioTransmitTimer !== null) {
       window.clearTimeout(radioTransmitTimer);
       radioTransmitTimer = null;
     }
+
+    gameMode = save.mode ?? 'career';
+    exploreMode = gameMode === 'explore';
+    exploreWeatherMode = 'auto';
+    weather.setWeatherOverride('auto');
+    sandboxHud.setActive(exploreMode);
+    sandboxHud.setOpen(false);
+
+    if (save.career) {
+      careerCash = save.career.cash ?? 100;
+      deliveriesCompleted = save.career.deliveriesCompleted ?? 0;
+      upgrades = normalizeUpgrades(save.career.upgrades);
+      poweredOutposts = new Set(save.career.poweredOutposts ?? []);
+      foundSecrets = new Set(save.career.foundSecrets ?? []);
+      activeContract = save.career.activeContract ? { ...save.career.activeContract } : null;
+    } else {
+      careerCash = 100;
+      deliveriesCompleted = 0;
+      upgrades = createDefaultUpgrades();
+      poweredOutposts = new Set();
+      foundSecrets = new Set();
+      activeContract = null;
+    }
+    contractFogDensityOverride = null;
+
+    applyWorldSeedAndRefresh(save.worldSeed ?? DEFAULT_WORLD_SEED);
+
     shiftClock.start(save.shiftId);
     shiftClock.elapsedSeconds = save.elapsedSeconds;
     shiftClock.jumpToMinutes(save.inGameMinutes);
+    if (gameMode === 'career' || exploreMode) {
+      shiftClock.active = false;
+    }
 
     anomalyManager.reset(16);
     anomalyManager.correct = save.correct;
@@ -774,15 +1172,19 @@ async function bootstrap(): Promise<void> {
 
     if (save.vehicle) {
       jeep.setPose(save.vehicle.x, save.vehicle.z, save.vehicle.heading, save.vehicle.headlightsOn);
+      jeep.setFuelPercent(save.vehicle.fuel ?? 100);
       colliderGrid.setVehicleCircle(save.vehicle.x, save.vehicle.z, 1.85);
       inVehicle = Boolean(save.vehicle.inVehicle);
     } else {
       inVehicle = false;
       jeep.setPose(COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z, COMPOUND_LAYOUT.jeepBay.rotY, false);
+      jeep.setFuelPercent(100);
       colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
     }
     jeepLookYaw = 0;
     jeepLookPitch = -0.04;
+    syncVehicleCareerState();
+    syncOutpostPowerVisuals();
     syncWeatherShelters();
 
     player.setFullPose(
@@ -794,25 +1196,31 @@ async function bootstrap(): Promise<void> {
       save.player.crouching,
     );
     gamePhase = 'playing';
+    gameOverlaysRef?.setPauseMode(gameMode, Boolean(activeContract));
     sound.setPaused(false);
     selectMood(save.moodId, false);
 
-    // Restore active events from save snapshot
-    const ctx = makeCurrentCtx();
-    for (const id of save.activeEventIds) {
-      anomalyManager.spawnById(id, ctx);
+    if (gameMode === 'career' && activeContract) {
+      weather.setWeatherOverride(activeContract.conditions.weather);
+      contractFogDensityOverride = 0.00048 + (activeContract.conditions.fogDensity / 100) * 0.00215;
+      deliveryBeacon.setTarget(activeContract.destX, activeContract.destZ, true);
+    } else {
+      deliveryBeacon.setTarget(0, 0, false);
     }
 
     menu.setVisible(false);
     radioOverlay.close();
     sectorMap.close();
     noteOverlay.close();
+    jobBoard.close();
+    garage.close();
+    careerHud.hideDeliveryComplete();
     gameOverlays.hidePause();
     gameOverlays.hideEndScreens();
 
     sound.unlock();
     input.requestPointerLock();
-    hud.showToast('Shift Restored', 2200);
+    hud.showToast(gameMode === 'explore' ? 'Explore Sandbox Restored' : 'Career Restored', 2200);
   };
 
   const triggerFail = (reason: string, replaced = false) => {
@@ -904,6 +1312,22 @@ async function bootstrap(): Promise<void> {
     syncWeatherShelters();
     setPowerState(true, false);
     tower.setDoorOpen(true);
+    jobBoard.close();
+    garage.close();
+    careerHud.hideDeliveryComplete();
+    careerHud.update({
+      visible: false,
+      cash: careerCash,
+      deliveries: deliveriesCompleted,
+      secretsFound: foundSecrets.size,
+      secretsTotal: secretsWorld.secrets.length || 6,
+      jeepFuelPct: jeep.getState().fuelPercent,
+      inVehicle: false,
+      activeContract: null,
+      distanceM: 0,
+    });
+    deliveryBeacon.setTarget(0, 0, false);
+    contractFogDensityOverride = null;
     radioOverlay.close();
     sectorMap.close();
     noteOverlay.close();
@@ -1009,12 +1433,19 @@ async function bootstrap(): Promise<void> {
     onResume: () => closeActiveModalsAndLock(),
     onSaveGame: () => saveCurrentGame(),
     onUnstuck: () => triggerUnstuck(),
+    onCancelJob: () => {
+      cancelContractAndReturnToGarage();
+      closeActiveModalsAndLock();
+    },
     onOpenSettings: () => {
       settingsReturnTo = 'pause';
       gameOverlays.hidePause();
       settingsOverlay.open(settings);
     },
-    onRestart: () => startShift(shiftClock.currentShift.id),
+    onRestart: () => {
+      if (gameMode === 'career') startCareer(getWorldSeed());
+      else startShift(shiftClock.currentShift.id);
+    },
     onNextShift: () => {
       const idx = SHIFT_ORDER.indexOf(shiftClock.currentShift.id);
       const nextId = SHIFT_ORDER[Math.min(SHIFT_ORDER.length - 1, idx + 1)];
@@ -1027,6 +1458,7 @@ async function bootstrap(): Promise<void> {
   });
   gameOverlaysRef = gameOverlays;
   gameOverlays.setSeedLabel(getWorldSeed());
+  gameOverlays.setPauseMode(gameMode, false);
 
   const readHeapMb = (): number | undefined => {
     const perf = performance as unknown as { memory?: { usedJSHeapSize: number } };
@@ -1165,16 +1597,20 @@ async function bootstrap(): Promise<void> {
       window.clearTimeout(radioTransmitTimer);
       radioTransmitTimer = null;
     }
+    gameMode = 'explore';
     exploreMode = true;
     exploreSurvivalHazards = opts.survivalHazards;
     exploreTimeFrozen = false;
     exploreTimeMinutes = 18 * 60 + 45;
     exploreWeatherMode = 'auto';
+    contractFogDensityOverride = null;
+    deliveryBeacon.setTarget(0, 0, false);
     weather.setWeatherOverride('auto');
     sandboxHud.syncTimeMinutes(exploreTimeMinutes);
     sandboxHud.syncWeather('auto');
     sandboxHud.setActive(true);
     sandboxHud.setOpen(false);
+    syncVehicleCareerState();
 
     applyWorldSeedAndRefresh(opts.seed);
     anomalyManager.clearAll();
@@ -1187,12 +1623,27 @@ async function bootstrap(): Promise<void> {
     compound.setCampfireLit(true);
     openingDispatchTimer = -1;
 
+    jobBoard.close();
+    garage.close();
+    careerHud.hideDeliveryComplete();
+    careerHud.update({
+      visible: false,
+      cash: careerCash,
+      deliveries: deliveriesCompleted,
+      secretsFound: foundSecrets.size,
+      secretsTotal: secretsWorld.secrets.length || 6,
+      jeepFuelPct: jeep.getState().fuelPercent,
+      inVehicle: false,
+      activeContract: null,
+      distanceM: 0,
+    });
     radioOverlay.close();
     sectorMap.close();
     noteOverlay.close();
     settingsOverlay.close();
     gameOverlays.hidePause();
     gameOverlays.hideEndScreens();
+    gameOverlays.setPauseMode('explore', false);
     menu.setVisible(false);
 
     gamePhase = 'playing';
@@ -1210,23 +1661,19 @@ async function bootstrap(): Promise<void> {
     if (e.code === 'KeyX' && exploreMode && gamePhase === 'playing' && !settingsOverlay.isOpen()) {
       e.preventDefault();
       sandboxHud.toggle();
+    } else if (e.code === 'KeyJ' && gameMode === 'career' && gamePhase === 'playing' && !settingsOverlay.isOpen() && !noteOverlay.isOpen()) {
+      e.preventDefault();
+      openJobBoardOverlay();
+    } else if (e.code === 'KeyU' && gameMode === 'career' && gamePhase === 'playing' && !settingsOverlay.isOpen() && !noteOverlay.isOpen()) {
+      e.preventDefault();
+      openGarageOverlay();
     }
   });
 
   const menu = createMainMenu(uiRoot, {
-    onStartShift: (shiftId, worldSeed) => {
-      exploreMode = false;
-      exploreWeatherMode = 'auto';
-      weather.setWeatherOverride('auto');
-      sandboxHud.setActive(false);
-      startShift(shiftId, worldSeed);
-    },
+    onStartCareer: (worldSeed) => startCareer(worldSeed),
     onStartExplore: (opts) => startExplore(opts),
-    onContinueShift: () => {
-      exploreMode = false;
-      exploreWeatherMode = 'auto';
-      weather.setWeatherOverride('auto');
-      sandboxHud.setActive(false);
+    onContinue: () => {
       continueSavedShift();
     },
     onOpenSettings: () => {
@@ -1263,8 +1710,16 @@ async function bootstrap(): Promise<void> {
   const getCombinedInteractTarget = (
     pos: THREE.Vector3,
     dir: THREE.Vector3,
-  ): { id: WorldInteractableId; label: string; extraId?: string; noteDef?: StoryNoteDef } | null => {
+  ): { id: WorldInteractableId; label: string; extraId?: string; noteDef?: StoryNoteDef; secretDef?: SecretDef } | null => {
     if (inVehicle || noteOverlay.isOpen()) return null;
+
+    // 0. Optional Hidden Secret Cases (Career mode)
+    if (gameMode === 'career') {
+      const secret = secretsWorld.getNearestPrompt(pos, dir, foundSecrets);
+      if (secret) {
+        return { id: 'secret', label: `[E] Inspect Secret — ${secret.title}`, secretDef: secret };
+      }
+    }
 
     // 1. Arthur Vance torn logbook notes
     const note = storyNotes.getNearestPrompt(pos, dir);
@@ -1274,7 +1729,15 @@ async function bootstrap(): Promise<void> {
 
     // 2. Tower interior props (radio, map, door, breaker, charger)
     const towerTarget = tower.getInteractableTarget(pos, dir);
-    if (towerTarget) return towerTarget;
+    if (towerTarget) {
+      if (gameMode === 'career' && towerTarget.id === 'radio') {
+        return { id: 'radio', label: '[E] Job Board — Contracts [J]' };
+      }
+      if (gameMode === 'career' && towerTarget.id === 'charger') {
+        return { id: 'charger', label: '[E] 4×4 Garage & Upgrades [U]' };
+      }
+      return towerTarget;
+    }
 
     // 3. Collectible Red Jerry Cans (when not already carrying one)
     if (!survival.hasFuelCan) {
@@ -1289,11 +1752,16 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // 4. Generator Shed fuel drop-off (when carrying a can)
-    if (survival.hasFuelCan && pos.distanceTo(trailWorld.generatorRefuelPos) < 4.2) {
+    // 4. Generator Shed fuel drop-off or Garage/Refuel access
+    if (pos.distanceTo(trailWorld.generatorRefuelPos) < 4.4) {
       const toGen = new THREE.Vector3().subVectors(trailWorld.generatorRefuelPos, pos).normalize();
       if (toGen.dot(dir) > 0.22) {
-        return { id: 'generator_refuel', label: '[E] Refuel Generator (+45%)' };
+        if (survival.hasFuelCan) {
+          return { id: 'generator_refuel', label: '[E] Refuel Generator (+45%)' };
+        }
+        if (gameMode === 'career') {
+          return { id: 'garage_shed', label: '[E] Garage & Job Board [U / J]' };
+        }
       }
     }
 
@@ -1306,6 +1774,9 @@ async function bootstrap(): Promise<void> {
     }
 
     if (jeep.canEnter(pos)) {
+      if (gameMode === 'career' && survival.hasFuelCan && jeep.getState().fuelPercent < 99) {
+        return { id: 'jeep_refuel', label: '[E] Pour Jerry Can into 4×4 (+45%)' };
+      }
       return {
         id: 'jeep',
         label: '[E] Drive Forestry 4×4',
@@ -1328,6 +1799,10 @@ async function bootstrap(): Promise<void> {
 
   const openRadio = () => {
     if (gamePhase !== 'playing' || settingsOverlay.isOpen()) return;
+    if (gameMode === 'career') {
+      openJobBoardOverlay();
+      return;
+    }
     tutorialKeysUsed.radio = true;
     if (radioOverlay.isOpen()) {
       radioOverlay.close();
@@ -1346,18 +1821,34 @@ async function bootstrap(): Promise<void> {
   const syncSectorMapState = () => {
     const tel = getActiveTelemetry();
     const js = jeep.getState();
-    const firstThreat = anomalyManager.activeEvents.find((e) => e.def.category === 'hazard');
     let objX: number | undefined;
     let objZ: number | undefined;
-    if (firstThreat) {
-      // Optional soft alert marker derived from active sector center
-      const rowIdx = ['A', 'B', 'C', 'D'].indexOf(firstThreat.def.sector[0] ?? '');
-      const colIdx = Number(firstThreat.def.sector[1] ?? '0') - 1;
-      if (rowIdx >= 0 && colIdx >= 0) {
-        objX = -450 + colIdx * 300;
-        objZ = -450 + rowIdx * 300;
+    let objLabel: string | undefined;
+
+    if (gameMode === 'career' && activeContract) {
+      objX = activeContract.destX;
+      objZ = activeContract.destZ;
+      objLabel = activeContract.destinationName;
+    } else if (gameMode !== 'career') {
+      const firstThreat = anomalyManager.activeEvents.find((e) => e.def.category === 'hazard');
+      if (firstThreat) {
+        const rowIdx = ['A', 'B', 'C', 'D'].indexOf(firstThreat.def.sector[0] ?? '');
+        const colIdx = Number(firstThreat.def.sector[1] ?? '0') - 1;
+        if (rowIdx >= 0 && colIdx >= 0) {
+          objX = -450 + colIdx * 300;
+          objZ = -450 + rowIdx * 300;
+          objLabel = 'ALERT';
+        }
       }
     }
+
+    const poweredList =
+      gameMode === 'career'
+        ? getContractDestinations()
+            .filter((d) => poweredOutposts.has(d.id))
+            .map((d) => ({ id: d.id, x: d.x, z: d.z, name: d.name }))
+        : [];
+
     sectorMap.updateState({
       playerX: tel.x,
       playerZ: tel.z,
@@ -1368,6 +1859,8 @@ async function bootstrap(): Promise<void> {
       collectedNoteIds: Array.from(survival.collectedNotes),
       objectiveX: objX,
       objectiveZ: objZ,
+      objectiveLabel: objLabel,
+      poweredOutposts: poweredList,
     });
   };
 
@@ -1440,14 +1933,23 @@ async function bootstrap(): Promise<void> {
       const target = getCombinedInteractTarget(camera.position, dir);
       if (!target) return;
 
-      if (target.id === 'note' && target.noteDef) {
+      if (target.id === 'secret' && target.secretDef) {
+        collectSecret(target.secretDef);
+      } else if (target.id === 'note' && target.noteDef) {
         openStoryNote(target.noteDef);
       } else if (target.id === 'jerry_can' && target.extraId) {
         if (survival.pickupFuelCan(target.extraId)) {
           trailWorld.setFuelCanCollected(target.extraId, true);
           sound.playToggleClick(true);
-          hud.showToast('Picked up Red Jerry Can — take to Generator Shed', 2800);
+          hud.showToast(gameMode === 'career' ? 'Picked up Red Jerry Can — refuel 4×4 or Generator [E]' : 'Picked up Red Jerry Can — take to Generator Shed', 2800);
         }
+      } else if (target.id === 'jeep_refuel') {
+        const added = jeep.refuel(45);
+        survival.hasFuelCan = false;
+        sound.playFuelPour();
+        hud.showToast(`Refueled 4×4 (+${Math.round(added)}%)`, 2200);
+      } else if (target.id === 'garage_shed') {
+        openGarageOverlay(true);
       } else if (target.id === 'generator_refuel') {
         const added = survival.pourFuelIntoGenerator();
         if (added > 0) {
@@ -1481,7 +1983,9 @@ async function bootstrap(): Promise<void> {
         sound.playToggleClick(lit);
         hud.showToast(lit ? 'Campfire lit' : 'Campfire extinguished', 1800);
       } else if (target.id === 'charger') {
-        if (!powerOnline) {
+        if (gameMode === 'career') {
+          openGarageOverlay(true);
+        } else if (!powerOnline) {
           hud.showDispatchSubtitle('Charger offline — reset breaker or refuel generator [E].', 3200);
         } else {
           tools.rechargeBattery(100);
@@ -1517,6 +2021,21 @@ async function bootstrap(): Promise<void> {
         noteOverlay.close();
         return;
       }
+      if (jobBoard.isOpen()) {
+        jobBoard.close();
+        input.requestPointerLock();
+        return;
+      }
+      if (garage.isOpen()) {
+        garage.close();
+        input.requestPointerLock();
+        return;
+      }
+      if (careerHud.isDeliveryCardOpen()) {
+        careerHud.hideDeliveryComplete();
+        input.requestPointerLock();
+        return;
+      }
       if (gamePhase === 'menu' || gamePhase === 'summary' || gamePhase === 'failed') return;
       if (radioOverlay.isOpen()) {
         radioOverlay.close();
@@ -1534,6 +2053,7 @@ async function bootstrap(): Promise<void> {
         gamePhase = 'paused';
         sound.setPaused(true);
         input.exitPointerLock();
+        gameOverlays.setPauseMode(gameMode, Boolean(activeContract));
         gameOverlays.showPause();
       }
     },
@@ -1561,7 +2081,7 @@ async function bootstrap(): Promise<void> {
       document.body.classList.toggle('pointer-locked', locked);
     },
     onMouseDelta: (dx, dy) => {
-      if (gamePhase !== 'playing' || radioOverlay.isOpen() || sectorMap.isOpen() || settingsOverlay.isOpen()) return;
+      if (gamePhase !== 'playing' || radioOverlay.isOpen() || sectorMap.isOpen() || settingsOverlay.isOpen() || jobBoard.isOpen() || garage.isOpen() || careerHud.isDeliveryCardOpen()) return;
       if (inVehicle) {
         const ySign = settings.invertY ? -1 : 1;
         jeepLookYaw = Math.max(-1.35, Math.min(1.35, jeepLookYaw - dx * 0.0022 * settings.mouseSensitivity));
@@ -1585,7 +2105,7 @@ async function bootstrap(): Promise<void> {
   });
 
   canvas.addEventListener('click', () => {
-    if (gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen() && !settingsOverlay.isOpen() && !input.state.pointerLocked) {
+    if (gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen() && !settingsOverlay.isOpen() && !jobBoard.isOpen() && !garage.isOpen() && !careerHud.isDeliveryCardOpen() && !input.state.pointerLocked) {
       sound.unlock();
       input.requestPointerLock();
     }
@@ -1638,6 +2158,47 @@ async function bootstrap(): Promise<void> {
       },
       startShift(id, seed) {
         startShift(id, seed);
+      },
+      startCareer(seed) {
+        startCareer(seed);
+      },
+      openJobBoard(open) {
+        openJobBoardOverlay(open);
+      },
+      openGarage(open) {
+        openGarageOverlay(open);
+      },
+      acceptContract(contract) {
+        acceptContract(contract);
+      },
+      completeActiveContract() {
+        completeActiveContract();
+      },
+      setCareerCash(amount) {
+        careerCash = Math.max(0, Math.round(amount));
+        garage.sync(careerCash, upgrades, jeep.getState().fuelPercent, isNearRidge9Garage());
+      },
+      buyUpgrade(id) {
+        return buyUpgrade(id);
+      },
+      collectSecret(id) {
+        const def = id ? secretsWorld.secrets.find((s) => s.id === id) : secretsWorld.secrets.find((s) => !foundSecrets.has(s.id));
+        return def ? collectSecret(def) : false;
+      },
+      setJeepFuel(pct) {
+        jeep.setFuelPercent(pct);
+      },
+      getCareerState() {
+        return {
+          mode: gameMode,
+          cash: careerCash,
+          deliveriesCompleted,
+          upgrades: { ...upgrades },
+          poweredOutposts: Array.from(poweredOutposts),
+          foundSecrets: Array.from(foundSecrets),
+          activeContract: activeContract ? { ...activeContract } : null,
+          jeepFuel: jeep.getState().fuelPercent,
+        };
       },
       spawnEvent(id) {
         const st = anomalyManager.spawnById(id, makeCurrentCtx());
@@ -1943,7 +2504,15 @@ async function bootstrap(): Promise<void> {
       boundaryToastCooldown = Math.max(0, boundaryToastCooldown - dt);
     }
 
-    const activePlay = gamePhase === 'playing' && !radioOverlay.isOpen() && !sectorMap.isOpen() && !settingsOverlay.isOpen() && !noteReading;
+    const activePlay =
+      gamePhase === 'playing' &&
+      !radioOverlay.isOpen() &&
+      !sectorMap.isOpen() &&
+      !settingsOverlay.isOpen() &&
+      !jobBoard.isOpen() &&
+      !garage.isOpen() &&
+      !careerHud.isDeliveryCardOpen() &&
+      !noteReading;
     const zoomHeld = activePlay && !inVehicle ? (debugZoomOverride ?? input.state.zoomHeld) : false;
     const toolsState = tools.update(
       dt,
@@ -2055,6 +2624,9 @@ async function bootstrap(): Promise<void> {
       trailWorld.setGeneratorFuelLow(lastSurvival.fuelActiveOnShift && lastSurvival.generatorFuel < 32);
       trailWorld.update(simTime);
       storyNotes.update(simTime);
+      deliveryBeacon.update(simTime);
+      secretsWorld.group.visible = gameMode === 'career';
+      if (gameMode === 'career') secretsWorld.update(simTime);
       landmarks.update(simTime, activePreset.lights.beaconScale);
 
       const foot = player.getFootPosition();
@@ -2121,6 +2693,31 @@ async function bootstrap(): Promise<void> {
           nearHeatSource: nearStove || nearCampfire || nearBrazier,
           insideTowerCabin: insideCabin,
         });
+      }
+    } else if (gamePhase === 'playing' && !noteReading && gameMode === 'career') {
+      // Career Wilderness Delivery loop: warmth scaled by heatedCab upgrade, no watch-shift fail timers!
+      const nearStove = insideCabin && camera.position.distanceTo(stoveWorldPos) < 3.6;
+      const nearCampfire = compound.isCampfireLit() && camera.position.distanceTo(compound.campfireWorldPos) < 4.5;
+      const nearBrazier = camera.position.distanceTo(trailWorld.brazierWorldPos) < 4.8;
+      lastSurvival = survival.update({
+        dt: simDt,
+        elapsedTime: simTime,
+        shiftId: activeContract ? 'night2' : 'tutorial',
+        moodId: activePreset.id,
+        rainIntensity: lastWeatherState.rainIntensity,
+        inVehicleCab: inVehicle && jeep.getState().cameraMode === 'cab',
+        nearHeatSource: nearStove || nearCampfire || nearBrazier,
+        insideTowerCabin: insideCabin,
+        warmthDrainMult: getWarmthDrainMult(upgrades.heatedCab),
+      });
+
+      if (activeContract && activePlay) {
+        const apx = inVehicle ? jeep.position.x : foot.x;
+        const apz = inVehicle ? jeep.position.z : foot.z;
+        const distToDest = Math.hypot(apx - activeContract.destX, apz - activeContract.destZ);
+        if (distToDest <= 14.5) {
+          completeActiveContract();
+        }
       }
     } else if (gamePhase === 'playing' && !noteReading) {
       // Opening Dispatch narrative radio check-in at 0:02s
@@ -2291,7 +2888,10 @@ async function bootstrap(): Promise<void> {
       targetFogColor.lerp(tmpBiomeColorScratch.setHex(biomeAtmo.fogColor), activePreset.lights.keyIsMoon ? 0.28 : 0.48);
     }
     lighting.fog.color.lerp(targetFogColor, atmoLerp);
-    const targetFogDensity = activePreset.fog.density * biomeAtmo.fogDensityMul;
+    const targetFogDensity =
+      gameMode === 'career' && contractFogDensityOverride !== null
+        ? contractFogDensityOverride
+        : activePreset.fog.density * biomeAtmo.fogDensityMul;
     lighting.fog.density += (targetFogDensity - lighting.fog.density) * atmoLerp;
 
     const chunkStartMs = performance.now();
@@ -2332,7 +2932,7 @@ async function bootstrap(): Promise<void> {
       playerBody.update(
         dt,
         jsBody.x + 0.46 * ch - 0.08 * sh,
-        jsBody.y + 0.16,
+        jsBody.y + 0.34,
         jsBody.z - 0.46 * sh - 0.08 * ch,
         jsBody.heading,
         bodyAnim,
@@ -2405,11 +3005,27 @@ async function bootstrap(): Promise<void> {
     camera.position.x = savedCamX;
     camera.position.y = savedCamY;
 
-    const objInfo = exploreMode
+    const objInfo = exploreMode || gameMode === 'career'
       ? { title: '', items: [] as ObjectiveItem[], hints: [] as TutorialKeyHint[] }
       : buildObjectives(gamePhase === 'playing' || gamePhase === 'paused');
     const js = jeep.getState();
     const chunkStats = chunkManager.getStats();
+
+    const activeDist =
+      activeContract
+        ? Math.hypot((inVehicle ? js.x : foot.x) - activeContract.destX, (inVehicle ? js.z : foot.z) - activeContract.destZ)
+        : 0;
+    careerHud.update({
+      visible: gameMode === 'career' && (gamePhase === 'playing' || gamePhase === 'paused'),
+      cash: careerCash,
+      deliveries: deliveriesCompleted,
+      secretsFound: foundSecrets.size,
+      secretsTotal: secretsWorld.secrets.length || 6,
+      jeepFuelPct: js.fuelPercent,
+      inVehicle,
+      activeContract,
+      distanceM: activeDist,
+    });
 
     const ppStats = postProcessing.getLastRenderStats();
     hud.update(
@@ -2429,7 +3045,7 @@ async function bootstrap(): Promise<void> {
       },
       activePreset.label,
       {
-        visible: (gamePhase === 'playing' || gamePhase === 'paused') && !exploreMode,
+        visible: (gamePhase === 'playing' || gamePhase === 'paused') && !exploreMode && gameMode !== 'career',
         shiftLabel: shiftClock.currentShift.id.toUpperCase().replace('NIGHT', 'NIGHT '),
         clockText: shiftClock.getFormattedClock(),
         trust: anomalyManager.trust,
@@ -2483,6 +3099,9 @@ async function bootstrap(): Promise<void> {
     radioOverlay.dispose();
     sectorMap.dispose();
     noteOverlay.dispose();
+    jobBoard.dispose();
+    garage.dispose();
+    careerHud.dispose();
     gameOverlays.dispose();
     hud.dispose();
     tools.dispose();
@@ -2494,6 +3113,8 @@ async function bootstrap(): Promise<void> {
     chunkManager.dispose(colliderGrid);
     jeep.dispose();
     groundCover.dispose();
+    secretsWorld.dispose();
+    deliveryBeacon.dispose();
     storyNotes.dispose();
     trailWorld.dispose();
     cc0Props.dispose();

@@ -15,6 +15,7 @@ export interface GameOverlaysController {
   isAnyOpen: () => boolean;
   isPauseOpen: () => boolean;
   setSeedLabel: (seed: string) => void;
+  setPauseMode: (mode: 'career' | 'explore', hasActiveJob: boolean) => void;
   showPause: () => void;
   hidePause: () => void;
   showSummary: (stats: SummaryStats) => void;
@@ -29,6 +30,7 @@ export function createGameOverlays(
     onResume: () => void;
     onSaveGame: () => void;
     onUnstuck?: () => void;
+    onCancelJob?: () => void;
     onOpenSettings: () => void;
     onRestart: () => void;
     onNextShift: () => void;
@@ -46,19 +48,20 @@ export function createGameOverlays(
   pauseWrap.id = 'pause-overlay';
   pauseWrap.innerHTML = `
     <div class="status-card">
-      <div class="modal-kicker">RIDGE 9 • SHIFT PAUSED · <span id="pause-seed-badge">SEED: RIDGE9</span></div>
+      <div class="modal-kicker">RIDGE 9 • <span id="pause-mode-badge">CAREER PAUSED</span> · <span id="pause-seed-badge">SEED: RIDGE9</span></div>
       <div class="modal-title" style="margin-bottom:14px;">PAUSED</div>
       <div class="pause-controls-list">
-        <span>WASD</span> Move &nbsp;·&nbsp; <span>SHIFT</span> Sprint &nbsp;·&nbsp; <span>C</span> Crouch &nbsp;·&nbsp; <span>SPACE</span> Jump<br/>
-        <span>RMB</span> Binoculars &nbsp;·&nbsp; <span>T</span> Thermal &nbsp;·&nbsp; <span>F</span> Searchlight<br/>
-        <span>R</span> Radio &nbsp;·&nbsp; <span>M</span> World Map &nbsp;·&nbsp; <span>E</span> Interact
+        <span>WASD</span> Move/Drive &nbsp;·&nbsp; <span>SHIFT</span> Sprint &nbsp;·&nbsp; <span>C</span> Crouch &nbsp;·&nbsp; <span>SPACE</span> Jump<br/>
+        <span>J</span> Job Board &nbsp;·&nbsp; <span>U</span> Garage &nbsp;·&nbsp; <span>M</span> World Atlas<br/>
+        <span>F</span> Light &nbsp;·&nbsp; <span>RMB</span> Binoculars &nbsp;·&nbsp; <span>E</span> Interact
       </div>
       <div class="status-btn-stack">
         <button type="button" class="entry-btn" id="pause-resume-btn">Resume</button>
         <button type="button" class="secondary-btn pause-save-btn" id="pause-save-btn">Save Game</button>
+        <button type="button" class="secondary-btn hidden" id="pause-cancel-job-btn">Cancel Job / Return to Garage</button>
         <button type="button" class="secondary-btn" id="pause-unstuck-btn">Unstuck — Return to Tower</button>
         <button type="button" class="secondary-btn" id="pause-settings-btn">Settings</button>
-        <button type="button" class="secondary-btn" id="pause-restart-btn">Restart Shift</button>
+        <button type="button" class="secondary-btn" id="pause-restart-btn">Restart</button>
         <button type="button" class="secondary-btn" id="pause-menu-btn">Main Menu</button>
         ${showQuit ? '<button type="button" class="secondary-btn menu-quit-btn" id="pause-quit-btn">Quit to Desktop</button>' : ''}
       </div>
@@ -89,12 +92,15 @@ export function createGameOverlays(
   };
   wirePauseBtn('#pause-resume-btn', callbacks.onResume);
   wirePauseBtn('#pause-save-btn', callbacks.onSaveGame);
+  wirePauseBtn('#pause-cancel-job-btn', () => callbacks.onCancelJob?.());
   wirePauseBtn('#pause-unstuck-btn', () => callbacks.onUnstuck?.());
   wirePauseBtn('#pause-settings-btn', callbacks.onOpenSettings);
   wirePauseBtn('#pause-restart-btn', callbacks.onRestart);
   wirePauseBtn('#pause-menu-btn', callbacks.onReturnMenu);
   wirePauseBtn('#pause-quit-btn', () => callbacks.onQuitDesktop?.());
   const pauseSeedBadge = pauseWrap.querySelector('#pause-seed-badge') as HTMLElement | null;
+  const pauseModeBadge = pauseWrap.querySelector('#pause-mode-badge') as HTMLElement | null;
+  const cancelJobBtn = pauseWrap.querySelector('#pause-cancel-job-btn') as HTMLButtonElement | null;
 
   let pauseOpen = false;
   let endOpen = false;
@@ -202,6 +208,10 @@ export function createGameOverlays(
     isPauseOpen: () => pauseOpen,
     setSeedLabel(seed: string) {
       if (pauseSeedBadge) pauseSeedBadge.textContent = `SEED: ${seed}`;
+    },
+    setPauseMode(mode: 'career' | 'explore', hasActiveJob: boolean) {
+      if (pauseModeBadge) pauseModeBadge.textContent = mode === 'explore' ? 'EXPLORE SANDBOX' : 'CAREER PAUSED';
+      if (cancelJobBtn) cancelJobBtn.classList.toggle('hidden', !(mode === 'career' && hasActiveJob));
     },
     showPause,
     hidePause,

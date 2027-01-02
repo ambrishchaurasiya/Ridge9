@@ -234,7 +234,7 @@ body {
 
 .hud-mood-toast {
   position: absolute;
-  top: 72px;
+  top: 112px;
   left: 50%;
   transform: translateX(-50%) translateY(-4px);
   padding: 4px 14px;

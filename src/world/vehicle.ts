@@ -5,6 +5,17 @@ import { COMPOUND_LAYOUT, type ShelterBox, type SpatialColliderGrid } from './co
 import { TOWER_POS, WATER_LEVEL } from './constants';
 import { mergeStaticChildrenInGroup } from './geoBatch';
 
+import type { CargoTypeId } from '../gameplay/deliveryContracts';
+import {
+  createDefaultUpgrades,
+  getEngineTorqueMult,
+  getFuelCapacityMult,
+  getLightbarSpecs,
+  getSuspensionDamageMult,
+  getTireGripStats,
+  type UpgradeLevels,
+} from '../gameplay/upgrades';
+
 export interface VehicleState {
   x: number;
   y: number;
@@ -15,6 +26,16 @@ export interface VehicleState {
   cameraMode: 'cab' | 'chase';
   steeringAngle: number;
   throttleAbs: number;
+  fuelPercent: number; // 0..100
+  activeCargo: CargoTypeId | null;
+}
+
+export interface VehicleCareerPhysics {
+  fuelActive: boolean;
+  cargoMass: number; // 0.85..1.48
+  roadRoughness: number; // 0..100
+  mudSnowSlip: number; // 0..100
+  onJolt?: (strength: number) => void;
 }
 
 export interface ForestryJeepBundle {
@@ -23,6 +44,11 @@ export interface ForestryJeepBundle {
   occluders: THREE.Object3D[];
   getState: () => VehicleState;
   setPose: (x: number, z: number, headingRad: number, headlightsOn?: boolean) => void;
+  setActiveCargo: (cargoId: CargoTypeId | null) => void;
+  setUpgradeLevels: (levels: UpgradeLevels) => void;
+  setCareerPhysics: (phys: Partial<VehicleCareerPhysics>) => void;
+  setFuelPercent: (pct: number) => void;
+  refuel: (pctDelta: number) => number;
   toggleHeadlights: () => boolean;
   toggleCameraMode: () => 'cab' | 'chase';
   canEnter: (playerPos: THREE.Vector3) => boolean;
@@ -112,6 +138,18 @@ export function createForestryJeep(): ForestryJeepBundle {
   let currentPitch = 0;
   let currentRoll = 0;
   let curThrottleAbs = 0;
+  let fuelPercent = 100;
+  let activeCargo: CargoTypeId | null = null;
+  let upgrades: UpgradeLevels = createDefaultUpgrades();
+  let careerPhys: VehicleCareerPhysics = {
+    fuelActive: false,
+    cargoMass: 1.0,
+    roadRoughness: 0,
+    mudSnowSlip: 0,
+  };
+  let joltCooldown = 0;
+  let cargoBounceY = 0;
+  let cargoBounceVel = 0;
 
   const paintGreen = new THREE.MeshStandardMaterial({ color: 0x486647, roughness: 0.44, metalness: 0.32 });
   const paintCream = new THREE.MeshStandardMaterial({ color: 0xd9d2c0, roughness: 0.48, metalness: 0.22 });
@@ -342,7 +380,95 @@ export function createForestryJeep(): ForestryJeepBundle {
   spareWheel.position.set(0, 1.24, -2.44);
   spareWheel.scale.setScalar(0.84);
   bodyPivot.add(spareWheel);
-  mergeStaticChildrenInGroup(bodyPivot, new Set([steeringPivot, spareWheel]));
+
+  // Upgradeable Roof LED Lightbar (Lv 0 hidden -> Lv 1 compact -> Lv 2 wide dual -> Lv 3 arctic array!)
+  const lightbarGroup = new THREE.Group();
+  lightbarGroup.position.set(0, 2.20, 0.72);
+  lightbarGroup.visible = false;
+  const lbHousing = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.11, 0.14), chassisMat);
+  const lbLensMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.55, 2.75) });
+  const lbLens = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.065, 0.04), lbLensMat);
+  lbLens.position.set(0, 0, 0.065);
+  const lbSpot = new THREE.SpotLight(0xeef6ff, 0, 140, 0.5, 0.72, 1.8);
+  lbSpot.position.set(0, 0, 0.12);
+  const lbTarget = new THREE.Object3D();
+  lbTarget.position.set(0, -1.6, 36);
+  lightbarGroup.add(lbHousing, lbLens, lbSpot, lbTarget);
+  lbSpot.target = lbTarget;
+  bodyPivot.add(lightbarGroup);
+
+  // Physical Delivery Cargo Bed Mount (visible when a contract is active; bounces on hard jolts!)
+  const cargoGroup = new THREE.Group();
+  cargoGroup.position.set(0, 0.88, -1.56);
+  const cargoMeshes: Record<CargoTypeId, THREE.Group> = {
+    fuel_drum: new THREE.Group(),
+    medicine_crate: new THREE.Group(),
+    repair_parts: new THREE.Group(),
+    portable_generator: new THREE.Group(),
+    timber_bundle: new THREE.Group(),
+  };
+
+  // Fuel Drum (twin strapped crimson steel drums)
+  const drumMat = new THREE.MeshStandardMaterial({ color: 0xb83828, roughness: 0.48, metalness: 0.45 });
+  const drumGeo = new THREE.CylinderGeometry(0.30, 0.30, 0.82, 12);
+  const d1 = new THREE.Mesh(drumGeo, drumMat);
+  d1.position.set(-0.34, 0.41, 0.12);
+  d1.castShadow = true;
+  const d2 = new THREE.Mesh(drumGeo, drumMat);
+  d2.position.set(0.34, 0.41, -0.10);
+  d2.castShadow = true;
+  cargoMeshes.fuel_drum.add(d1, d2);
+
+  // Medicine Crate (clean white reinforced case with crimson medical cross!)
+  const medMat = new THREE.MeshStandardMaterial({ color: 0xecf0f2, roughness: 0.42, metalness: 0.08 });
+  const medCrossMat = new THREE.MeshStandardMaterial({ color: 0xcc2b24, roughness: 0.5 });
+  const medBox = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.62, 0.72), medMat);
+  medBox.position.set(0, 0.31, 0);
+  medBox.castShadow = true;
+  const mcH = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.09, 0.75), medCrossMat);
+  mcH.position.set(0, 0.32, 0);
+  const mcV = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.36, 0.75), medCrossMat);
+  mcV.position.set(0, 0.32, 0);
+  cargoMeshes.medicine_crate.add(medBox, mcH, mcV);
+
+  // Repair Parts Box (heavy olive steel crate + hazard latch bar)
+  const partsMat = new THREE.MeshStandardMaterial({ color: 0x5c6e46, roughness: 0.62, metalness: 0.48 });
+  const pBox = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.64, 0.86), partsMat);
+  pBox.position.set(0, 0.32, 0);
+  pBox.castShadow = true;
+  const pStrap = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.08, 0.90), chassisMat);
+  pStrap.position.set(0, 0.44, 0);
+  cargoMeshes.repair_parts.add(pBox, pStrap);
+
+  // Portable Generator (yellow industrial frame + steel tank + exhaust pipe)
+  const genMat = new THREE.MeshStandardMaterial({ color: 0xdca028, roughness: 0.45, metalness: 0.38 });
+  const gBody = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.74, 0.88), genMat);
+  gBody.position.set(0, 0.37, 0);
+  gBody.castShadow = true;
+  const gFrame = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.10, 0.96), chassisMat);
+  gFrame.position.set(0, 0.76, 0);
+  const gPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.42, 8), chromeMat);
+  gPipe.position.set(0.42, 0.92, -0.25);
+  cargoMeshes.portable_generator.add(gBody, gFrame, gPipe);
+
+  // Timber Bundle (stacked heavy pine logs chained in bed)
+  const logMat = new THREE.MeshStandardMaterial({ color: 0x7c5838, roughness: 0.92, metalness: 0.02 });
+  const logGeo = new THREE.CylinderGeometry(0.18, 0.20, 1.56, 9);
+  logGeo.rotateX(Math.PI * 0.5);
+  for (const [lx, ly] of [[-0.38, 0.19], [0, 0.19], [0.38, 0.19], [-0.19, 0.48], [0.19, 0.48]]) {
+    const log = new THREE.Mesh(logGeo, logMat);
+    log.position.set(lx, ly, -0.05);
+    log.castShadow = true;
+    cargoMeshes.timber_bundle.add(log);
+  }
+
+  for (const id of Object.keys(cargoMeshes) as CargoTypeId[]) {
+    cargoMeshes[id].visible = false;
+    cargoGroup.add(cargoMeshes[id]);
+  }
+  bodyPivot.add(cargoGroup);
+
+  mergeStaticChildrenInGroup(bodyPivot, new Set([steeringPivot, spareWheel, lightbarGroup, cargoGroup]));
 
   // 4 Articulated Wheels (front pair steer inside knuckles, all 4 spin!)
   const wheelKnuckles: THREE.Group[] = [];
@@ -385,6 +511,21 @@ export function createForestryJeep(): ForestryJeepBundle {
     headSpotL.intensity = headlightsOn ? 96 : 0;
     headSpotR.intensity = headlightsOn ? 96 : 0;
     headMat.color.setRGB(headlightsOn ? 1.85 : 0.45, headlightsOn ? 1.68 : 0.45, headlightsOn ? 1.32 : 0.42);
+    const lb = getLightbarSpecs(upgrades.lightbar);
+    lightbarGroup.visible = upgrades.lightbar > 0;
+    if (upgrades.lightbar > 0) {
+      lightbarGroup.scale.set(0.76 + upgrades.lightbar * 0.14, 1, 1);
+      lbSpot.intensity = headlightsOn ? lb.intensity : 0;
+      lbSpot.distance = lb.distance;
+      lbSpot.angle = lb.angle;
+      lbLensMat.color.setRGB(
+        headlightsOn ? 2.8 : 0.55,
+        headlightsOn ? 2.95 : 0.58,
+        headlightsOn ? 3.2 : 0.62,
+      );
+    } else {
+      lbSpot.intensity = 0;
+    }
   };
   syncLights();
 
@@ -432,6 +573,8 @@ export function createForestryJeep(): ForestryJeepBundle {
       cameraMode,
       steeringAngle: steering,
       throttleAbs: curThrottleAbs,
+      fuelPercent,
+      activeCargo,
     }),
     setPose(x, z, headingRad, lights) {
       posX = x;
@@ -444,6 +587,29 @@ export function createForestryJeep(): ForestryJeepBundle {
       }
       posY = getWorldHeight(x, z);
       applyTerrainPose(1.0);
+    },
+    setActiveCargo(cargoId) {
+      activeCargo = cargoId;
+      for (const id of Object.keys(cargoMeshes) as CargoTypeId[]) {
+        cargoMeshes[id].visible = id === cargoId;
+      }
+      cargoBounceY = 0;
+      cargoBounceVel = 0;
+    },
+    setUpgradeLevels(levels) {
+      upgrades = { ...levels };
+      syncLights();
+    },
+    setCareerPhysics(phys) {
+      careerPhys = { ...careerPhys, ...phys };
+    },
+    setFuelPercent(pct) {
+      fuelPercent = Math.max(0, Math.min(100, pct));
+    },
+    refuel(pctDelta) {
+      const prev = fuelPercent;
+      fuelPercent = Math.max(0, Math.min(100, fuelPercent + pctDelta));
+      return fuelPercent - prev;
     },
     toggleHeadlights() {
       headlightsOn = !headlightsOn;
@@ -476,13 +642,24 @@ export function createForestryJeep(): ForestryJeepBundle {
     },
     update(dt, elapsedTime, driving, input, colliderGrid, camera, lookYawOffset = 0, lookPitchOffset = 0) {
       const clampedDt = Math.min(dt, 0.05);
+      joltCooldown = Math.max(0, joltCooldown - clampedDt);
+
+      const torqueMult = getEngineTorqueMult(upgrades.turboEngine);
+      const tireStats = getTireGripStats(upgrades.tires);
+      const suspDmgMult = getSuspensionDamageMult(upgrades.suspension);
+      const mass = activeCargo ? Math.max(0.85, careerPhys.cargoMass) : 1.0;
+      const slipAmt = (careerPhys.mudSnowSlip / 100) * tireStats.slipResist;
+      const roughAmt = (careerPhys.roadRoughness / 100) * suspDmgMult;
+      const hasFuel = !careerPhys.fuelActive || fuelPercent > 0.05;
 
       let throttle = 0;
       let steerInput = 0;
       let braking = false;
       if (driving && input) {
-        if (input.forward) throttle += 1;
-        if (input.backward) throttle -= 1;
+        if (hasFuel) {
+          if (input.forward) throttle += 1;
+          if (input.backward) throttle -= 1;
+        }
         if (input.left) steerInput += 1;
         if (input.right) steerInput -= 1;
         braking = input.jump; // Space = handbrake!
@@ -490,25 +667,37 @@ export function createForestryJeep(): ForestryJeepBundle {
       curThrottleAbs = Math.abs(throttle);
 
       if (driving) {
+        // Consume real fuel only during Career mode (scaled down by Extended Fuel Tank!)
+        if (careerPhys.fuelActive && Math.abs(throttle) > 0.05 && hasFuel) {
+          const tankMult = getFuelCapacityMult(upgrades.fuelTank);
+          const burnRate = (0.48 + Math.abs(speed) * 0.032) * (0.9 + mass * 0.15) / tankMult;
+          fuelPercent = Math.max(0, fuelPercent - burnRate * clampedDt);
+        }
+
+        const hillFactor = 1.0 + Math.max(-0.45, Math.min(0.28, -currentPitch * 1.45 * (mass / torqueMult)));
+        const tractionMult = Math.max(0.55, 1.0 - slipAmt * 0.42);
+        const accel = (10.8 * torqueMult * tractionMult * hillFactor) / Math.pow(mass, 0.7);
+        const maxFwd = MAX_FORWARD_SPEED * tireStats.speedBonus * Math.max(0.68, 1.0 - slipAmt * 0.24);
+
         if (braking) {
           speed *= Math.exp(-9.0 * clampedDt);
         } else if (throttle > 0) {
-          speed += 10.5 * clampedDt;
+          speed += accel * clampedDt;
         } else if (throttle < 0) {
-          speed -= (speed > 1.0 ? 15.0 : 6.8) * clampedDt;
+          speed -= (speed > 1.0 ? 15.0 : 6.8 * torqueMult) * clampedDt;
         } else {
-          speed *= Math.exp(-2.4 * clampedDt);
+          speed *= Math.exp(-(2.4 - slipAmt * 0.85) * clampedDt);
         }
-        speed = Math.max(-MAX_REVERSE_SPEED, Math.min(MAX_FORWARD_SPEED, speed));
+        speed = Math.max(-MAX_REVERSE_SPEED, Math.min(maxFwd, speed));
         if (Math.abs(speed) < 0.04 && throttle === 0) speed = 0;
 
         const targetSteer = steerInput * 0.46;
-        steering += (targetSteer - steering) * (1 - Math.exp(-9.5 * clampedDt));
+        steering += (targetSteer - steering) * (1 - Math.exp(-(9.5 - slipAmt * 3.0) * clampedDt));
 
         // Speed-sensitive turning (turns smoothly both forward & reverse)
         const speedFactor = Math.min(1, Math.abs(speed) / 3.8);
         const turnSign = speed >= 0 ? 1 : -1;
-        heading += steering * 2.15 * speedFactor * turnSign * clampedDt;
+        heading += steering * (2.15 - slipAmt * 0.35) * speedFactor * turnSign * clampedDt;
 
         const nextX = posX + Math.sin(heading) * speed * clampedDt;
         const nextZ = posZ + Math.cos(heading) * speed * clampedDt;
@@ -516,8 +705,14 @@ export function createForestryJeep(): ForestryJeepBundle {
         // Smooth sliding collision against trees, boulders, buildings & tower piers
         colliderGrid.resolveCircle(nextX, nextZ, DRIVE_RADIUS, false, gridRes);
         if (gridRes.hit) {
+          const hitSpeed = Math.abs(speed);
           speed *= 0.35;
-          suspVel -= 0.45;
+          suspVel -= 0.45 + hitSpeed * 0.06;
+          cargoBounceVel += Math.min(2.4, hitSpeed * 0.22);
+          if (activeCargo && hitSpeed > 3.5 && joltCooldown <= 0) {
+            joltCooldown = 0.65;
+            careerPhys.onJolt?.(Math.min(1.0, (hitSpeed / 14) * suspDmgMult));
+          }
         }
 
         // Prevent driving straight into deep lake/ocean water or sheer cliff walls
@@ -532,6 +727,17 @@ export function createForestryJeep(): ForestryJeepBundle {
         } else {
           posX = gridRes.x;
           posZ = gridRes.z;
+        }
+
+        // Rough-road bump jolts while moving fast over corrugated trails
+        if (activeCargo && roughAmt > 0.12 && Math.abs(speed) > 7.5 && joltCooldown <= 0) {
+          const wave = Math.sin(elapsedTime * 11.7) * Math.sin(elapsedTime * 4.3);
+          if (wave > 0.86 - roughAmt * 0.14) {
+            joltCooldown = 1.25;
+            suspVel -= 0.55 * roughAmt;
+            cargoBounceVel += 1.45 * roughAmt;
+            careerPhys.onJolt?.(Math.min(0.65, roughAmt * 0.62));
+          }
         }
 
         // Keep inside explored valley bounds
@@ -560,13 +766,18 @@ export function createForestryJeep(): ForestryJeepBundle {
       }
       steeringPivot.rotation.z = -steering * 2.2;
 
-      // Damped suspension bounce + brake lights + amber beacon pulse
+      // Damped suspension bounce + physical cargo bounce in pickup bed!
       suspVel += (-85 * suspBounce - 12 * suspVel) * clampedDt;
       if (Math.abs(speed) > 1.0) {
-        suspVel += Math.sin(elapsedTime * 14.0) * Math.min(1, Math.abs(speed) / 14) * 0.25 * clampedDt;
+        suspVel += Math.sin(elapsedTime * 14.0) * Math.min(1, Math.abs(speed) / 14) * (0.22 + roughAmt * 0.42) * clampedDt;
       }
       suspBounce += suspVel * clampedDt;
       bodyPivot.position.y = suspBounce;
+
+      cargoBounceVel += (-140 * cargoBounceY - 14 * cargoBounceVel) * clampedDt;
+      cargoBounceY = Math.max(0, cargoBounceY + cargoBounceVel * clampedDt);
+      cargoGroup.position.y = 0.88 + cargoBounceY * 0.14;
+      cargoGroup.rotation.z = suspBounce * 0.18;
 
       const isBrakingVisual = braking || (throttle < 0 && speed >= 0);
       brakeMat.color.setRGB(isBrakingVisual ? 2.6 : 0.45, isBrakingVisual ? 0.14 : 0.05, 0.04);

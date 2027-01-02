@@ -1,9 +1,14 @@
 import type { TimeOfDayId } from '../engine/lighting';
+import type { DeliveryContract } from './deliveryContracts';
 import type { ShiftId } from './shiftClock';
+import type { UpgradeLevels } from './upgrades';
+
+export type GameMode = 'career' | 'explore';
 
 export interface SaveGameData {
   version: 1;
   savedAt: string;
+  mode?: GameMode;
   worldSeed?: string;
   shiftId: ShiftId;
   elapsedSeconds: number;
@@ -33,6 +38,15 @@ export interface SaveGameData {
     heading: number;
     headlightsOn: boolean;
     inVehicle: boolean;
+    fuel?: number;
+  };
+  career?: {
+    cash: number;
+    deliveriesCompleted: number;
+    upgrades: UpgradeLevels;
+    poweredOutposts: string[];
+    foundSecrets: string[];
+    activeContract: DeliveryContract | null;
   };
   survival?: {
     warmth: number;

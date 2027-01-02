@@ -1,11 +1,3 @@
-import {
-  SHIFT_DEFINITIONS,
-  SHIFT_ORDER,
-  formatClockFromMinutes,
-  formatDuration,
-  loadEndlessRecord,
-  type ShiftId,
-} from '../gameplay/shiftClock';
 import { loadSavedGame } from '../gameplay/saveSystem';
 import { DEFAULT_WORLD_SEED, generateRandomSeed, normalizeSeed } from '../world/seed';
 import type { ExploreSpawnId, ExploreStartOptions } from './sandboxHud';
@@ -13,15 +5,16 @@ import type { ExploreSpawnId, ExploreStartOptions } from './sandboxHud';
 export interface MainMenuController {
   setVisible: (visible: boolean) => void;
   openExploreDrawer: () => void;
+  openCareerDrawer: () => void;
   refreshRecords: () => void;
   getSelectedSeed: () => string;
   dispose: () => void;
 }
 
 export interface MainMenuCallbacks {
-  onStartShift: (shiftId: ShiftId, worldSeed: string) => void;
+  onStartCareer: (worldSeed: string) => void;
   onStartExplore: (opts: ExploreStartOptions) => void;
-  onContinueShift?: () => void;
+  onContinue?: () => void;
   onOpenSettings: () => void;
   onQuitDesktop?: () => void;
   onUiHover?: () => void;
@@ -29,9 +22,8 @@ export interface MainMenuCallbacks {
 }
 
 /**
- * Editorial Steam-grade Main Menu (Firewatch / The Long Dark / Valheim minimalism):
- * Left-aligned frameless navigation resting lightly over the live sunlit valley,
- * with a prominent EXPLORE free-roam sandbox button right beside NEW SHIFT.
+ * Editorial Steam-grade Main Menu (Wilderness Delivery × SnowRunner):
+ * Clean frameless navigation: CONTINUE · CAREER · EXPLORE (Sandbox) · SETTINGS · QUIT.
  */
 export function createMainMenu(
   container: HTMLElement,
@@ -47,9 +39,9 @@ export function createMainMenu(
   const titleWrap = document.createElement('div');
   titleWrap.className = 'steam-title-wrap';
   titleWrap.innerHTML = `
-    <div class="steam-eyebrow">SECTOR 9 LOOKOUT STATION</div>
+    <div class="steam-eyebrow">SECTOR 9 DISPATCH &amp; HAULING</div>
     <h1 class="steam-title">RIDGE 9</h1>
-    <div class="steam-subtitle">LAST SHIFT OF THE SEASON</div>
+    <div class="steam-subtitle">WILDERNESS DELIVERY</div>
   `;
 
   // Primary frameless navigation buttons
@@ -70,22 +62,22 @@ export function createMainMenu(
   bindAudio(continueBtn);
   continueBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    callbacks.onContinueShift?.();
+    callbacks.onContinue?.();
   });
+
+  const careerBtn = document.createElement('button');
+  careerBtn.type = 'button';
+  careerBtn.id = 'menu-career-btn';
+  careerBtn.className = 'steam-nav-btn steam-nav-accent';
+  careerBtn.innerHTML = `<span class="steam-nav-label">CAREER</span><span class="steam-nav-meta">CONTRACTS · UPGRADES · SECRETS</span>`;
+  bindAudio(careerBtn);
 
   const exploreBtn = document.createElement('button');
   exploreBtn.type = 'button';
   exploreBtn.id = 'menu-explore-btn';
-  exploreBtn.className = 'steam-nav-btn steam-nav-accent';
-  exploreBtn.innerHTML = `<span class="steam-nav-label">EXPLORE</span><span class="steam-nav-meta">FREE-ROAM SANDBOX</span>`;
+  exploreBtn.className = 'steam-nav-btn';
+  exploreBtn.innerHTML = `<span class="steam-nav-label">EXPLORE</span><span class="steam-nav-meta">SANDBOX · NO GOALS</span>`;
   bindAudio(exploreBtn);
-
-  const newShiftBtn = document.createElement('button');
-  newShiftBtn.type = 'button';
-  newShiftBtn.id = 'menu-newshift-btn';
-  newShiftBtn.className = 'steam-nav-btn';
-  newShiftBtn.innerHTML = `<span class="steam-nav-label">NEW SHIFT</span>`;
-  bindAudio(newShiftBtn);
 
   const settingsBtn = document.createElement('button');
   settingsBtn.type = 'button';
@@ -98,7 +90,7 @@ export function createMainMenu(
     callbacks.onOpenSettings();
   });
 
-  nav.append(continueBtn, exploreBtn, newShiftBtn, settingsBtn);
+  nav.append(continueBtn, careerBtn, exploreBtn, settingsBtn);
 
   if (window.ridge9Desktop?.isElectron && callbacks.onQuitDesktop) {
     const quitBtn = document.createElement('button');
@@ -114,7 +106,7 @@ export function createMainMenu(
     nav.appendChild(quitBtn);
   }
 
-  // Helper to build a sleek seed row shared across Shift & Explore drawers
+  // Helper to build a sleek seed row shared across Career & Explore drawers
   const makeSeedRow = (inputId: string, randId: string) => {
     const box = document.createElement('div');
     box.className = 'steam-seed-row';
@@ -138,39 +130,36 @@ export function createMainMenu(
     return { box, input };
   };
 
-  // --- Shift Picker Drawer ---
-  const shiftDrawer = document.createElement('div');
-  shiftDrawer.className = 'steam-shift-picker hidden';
-  shiftDrawer.id = 'shift-select-panel';
-  const shiftSeed = makeSeedRow('world-seed-input', 'world-seed-random-btn');
+  // --- CAREER Setup Drawer ---
+  const careerDrawer = document.createElement('div');
+  careerDrawer.className = 'steam-shift-picker hidden';
+  careerDrawer.id = 'career-setup-panel';
+  const careerSeed = makeSeedRow('world-seed-input', 'world-seed-random-btn');
 
-  const pickerHeader = document.createElement('div');
-  pickerHeader.className = 'steam-picker-kicker';
-  pickerHeader.textContent = 'SELECT WATCH SHIFT';
-  shiftDrawer.append(shiftSeed.box, pickerHeader);
+  const careerKicker = document.createElement('div');
+  careerKicker.className = 'steam-picker-kicker';
+  careerKicker.textContent = 'START NEW DELIVERY CAREER';
 
-  const listWrap = document.createElement('div');
-  listWrap.className = 'steam-shift-list';
-  for (const id of SHIFT_ORDER) {
-    const def = SHIFT_DEFINITIONS[id];
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.id = `shift-btn-${id}`;
-    btn.className = `steam-shift-item${id === 'tutorial' ? ' accent' : ''}`;
-    btn.innerHTML = `
-      <span class="steam-shift-title">${def.title}</span>
-      <span class="steam-shift-sub">${def.subtitle}</span>
-    `;
-    bindAudio(btn);
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const chosenSeed = normalizeSeed(shiftSeed.input.value);
-      shiftSeed.input.value = chosenSeed;
-      callbacks.onStartShift(id, chosenSeed);
-    });
-    listWrap.appendChild(btn);
-  }
-  shiftDrawer.appendChild(listWrap);
+  const careerSummary = document.createElement('div');
+  careerSummary.style.cssText = 'font:400 11px/1.55 "IBM Plex Mono",monospace;color:rgba(240,224,196,0.78);margin-bottom:14px;padding:10px 12px;background:rgba(12,17,22,0.56);border:1px solid rgba(235,208,166,0.18);border-radius:4px;';
+  careerSummary.innerHTML = `
+    Haul cargo across the 4km wilderness to power up distant outposts.<br/>
+    <span style="color:#ffdca8;">[J]</span> Job Board &nbsp;·&nbsp; <span style="color:#ffdca8;">[U]</span> 4×4 Garage &nbsp;·&nbsp; <span style="color:#ffdca8;">[M]</span> World Atlas
+  `;
+
+  const startCareerBtn = document.createElement('button');
+  startCareerBtn.type = 'button';
+  startCareerBtn.id = 'career-start-btn';
+  startCareerBtn.className = 'steam-shift-item accent';
+  startCareerBtn.style.cssText = 'width:100%;text-align:center;margin-bottom:8px;padding:11px 14px;background:rgba(232,179,109,0.24);border-color:rgba(232,179,109,0.78);';
+  startCareerBtn.innerHTML = `<span class="steam-shift-title" style="letter-spacing:0.16em;">START CAREER</span><span class="steam-shift-sub">STARTER TRUCK · $100 · FREE GARAGE FUEL</span>`;
+  bindAudio(startCareerBtn);
+  startCareerBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const chosenSeed = normalizeSeed(careerSeed.input.value);
+    careerSeed.input.value = chosenSeed;
+    callbacks.onStartCareer(chosenSeed);
+  });
 
   const backBtn = document.createElement('button');
   backBtn.type = 'button';
@@ -178,7 +167,8 @@ export function createMainMenu(
   backBtn.className = 'steam-back-btn';
   backBtn.textContent = '← BACK';
   bindAudio(backBtn);
-  shiftDrawer.appendChild(backBtn);
+
+  careerDrawer.append(careerSeed.box, careerKicker, careerSummary, startCareerBtn, backBtn);
 
   // --- EXPLORE Free-Roam Setup Drawer ---
   const exploreDrawer = document.createElement('div');
@@ -188,7 +178,7 @@ export function createMainMenu(
 
   const expKicker = document.createElement('div');
   expKicker.className = 'steam-picker-kicker';
-  expKicker.textContent = 'SPAWN LOCATION (+ 4×4 JEEP)';
+  expKicker.textContent = 'SANDBOX · NO GOALS (+ 4×4 JEEP)';
 
   const spawnGrid = document.createElement('div');
   spawnGrid.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:12px;';
@@ -229,7 +219,7 @@ export function createMainMenu(
   const hazardLabel = document.createElement('label');
   hazardLabel.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:8px 10px;margin-bottom:12px;border:1px solid rgba(235,208,166,0.20);border-radius:4px;background:rgba(12,17,22,0.5);font:500 10px "IBM Plex Mono",monospace;letter-spacing:0.12em;color:#e8d7b9;cursor:pointer;';
   const hazardText = document.createElement('span');
-  hazardText.textContent = 'SURVIVAL HAZARDS (WARMTH / FUEL)';
+  hazardText.textContent = 'SURVIVAL HAZARDS (WARMTH)';
   const hazardChk = document.createElement('input');
   hazardChk.type = 'checkbox';
   hazardChk.id = 'explore-hazards-toggle';
@@ -243,13 +233,13 @@ export function createMainMenu(
   enterExploreBtn.id = 'explore-enter-btn';
   enterExploreBtn.className = 'steam-shift-item accent';
   enterExploreBtn.style.cssText = 'width:100%;text-align:center;margin-bottom:8px;padding:11px 14px;background:rgba(232,179,109,0.24);border-color:rgba(232,179,109,0.78);';
-  enterExploreBtn.innerHTML = `<span class="steam-shift-title" style="letter-spacing:0.16em;">ENTER EXPLORE WORLD</span><span class="steam-shift-sub">NO STORY · NO TIMER · PRESS [X] FOR TIME & WEATHER</span>`;
+  enterExploreBtn.innerHTML = `<span class="steam-shift-title" style="letter-spacing:0.16em;">ENTER EXPLORE WORLD</span><span class="steam-shift-sub">NO JOBS · UNLIMITED FUEL · PRESS [X] FOR TIME &amp; WEATHER</span>`;
   bindAudio(enterExploreBtn);
   enterExploreBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const chosenSeed = normalizeSeed(exploreSeed.input.value);
     exploreSeed.input.value = chosenSeed;
-    shiftSeed.input.value = chosenSeed;
+    careerSeed.input.value = chosenSeed;
     callbacks.onStartExplore({
       seed: chosenSeed,
       spawn: selectedSpawn,
@@ -267,25 +257,29 @@ export function createMainMenu(
   exploreDrawer.append(exploreSeed.box, expKicker, spawnGrid, hazardLabel, enterExploreBtn, exploreBackBtn);
 
   const showNav = () => {
-    shiftDrawer.classList.add('hidden');
+    careerDrawer.classList.add('hidden');
     exploreDrawer.classList.add('hidden');
     nav.classList.remove('hidden');
   };
+  const showCareer = () => {
+    nav.classList.add('hidden');
+    exploreDrawer.classList.add('hidden');
+    careerSeed.input.value = normalizeSeed(careerSeed.input.value);
+    careerDrawer.classList.remove('hidden');
+  };
   const showExplore = () => {
     nav.classList.add('hidden');
-    shiftDrawer.classList.add('hidden');
-    exploreSeed.input.value = normalizeSeed(shiftSeed.input.value);
+    careerDrawer.classList.add('hidden');
+    exploreSeed.input.value = normalizeSeed(careerSeed.input.value);
     exploreDrawer.classList.remove('hidden');
   };
+  careerBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    showCareer();
+  });
   exploreBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     showExplore();
-  });
-  newShiftBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    nav.classList.add('hidden');
-    exploreDrawer.classList.add('hidden');
-    shiftDrawer.classList.remove('hidden');
   });
   backBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -299,7 +293,7 @@ export function createMainMenu(
   const recordLine = document.createElement('div');
   recordLine.className = 'steam-footer-meta';
 
-  leftRail.append(titleWrap, nav, shiftDrawer, exploreDrawer, recordLine);
+  leftRail.append(titleWrap, nav, careerDrawer, exploreDrawer, recordLine);
   overlay.appendChild(leftRail);
   container.appendChild(overlay);
 
@@ -307,22 +301,21 @@ export function createMainMenu(
 
   const refreshRecords = () => {
     const save = loadSavedGame();
-    if (save && callbacks.onContinueShift) {
-      const def = SHIFT_DEFINITIONS[save.shiftId];
-      const timeLabel = formatClockFromMinutes(save.inGameMinutes);
+    if (save && callbacks.onContinue) {
       const seedTag = save.worldSeed ? ` · ${save.worldSeed}` : '';
-      continueMeta.textContent = `${def.title.toUpperCase()} · ${timeLabel}${seedTag}`;
+      if (save.mode === 'explore') {
+        continueMeta.textContent = `EXPLORE SANDBOX${seedTag}`;
+      } else {
+        const cash = save.career?.cash ?? 0;
+        const deliv = save.career?.deliveriesCompleted ?? 0;
+        continueMeta.textContent = `CAREER · $${cash} · ${deliv} DELIV${seedTag}`;
+      }
       continueBtn.classList.remove('hidden');
     } else {
       continueBtn.classList.add('hidden');
     }
 
-    const rec = loadEndlessRecord();
-    if (rec.bestSeconds > 0 || rec.bestReports > 0) {
-      recordLine.textContent = `ENDLESS RECORD · ${formatDuration(rec.bestSeconds)} · ${rec.bestReports} REPORTS`;
-    } else {
-      recordLine.textContent = 'AMBRISOFT · BUILD 0.14.0';
-    }
+    recordLine.textContent = 'AMBRISOFT · BUILD 0.15.0';
   };
   refreshRecords();
 
@@ -335,8 +328,9 @@ export function createMainMenu(
       overlay.classList.toggle('hidden', !visible);
     },
     openExploreDrawer: showExplore,
+    openCareerDrawer: showCareer,
     refreshRecords,
-    getSelectedSeed: () => normalizeSeed(shiftSeed.input.value),
+    getSelectedSeed: () => normalizeSeed(careerSeed.input.value),
     dispose() {
       overlay.remove();
     },
