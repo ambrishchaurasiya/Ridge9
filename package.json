@@ -1,7 +1,7 @@
 {
   "name": "ridge9",
   "private": true,
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Ridge 9 — Atmospheric Fire Lookout Night Anomaly Game",
   "author": "AMBRISOFT",
   "main": "electron/main.cjs",

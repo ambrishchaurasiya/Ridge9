@@ -5,6 +5,7 @@ export interface RenderStats {
   triangles: number;
   geometries?: number;
   textures?: number;
+  heapMb?: number;
   frameMs?: number;
   chunks?: number;
   biome?: string;
@@ -464,10 +465,11 @@ export function createHud(container: HTMLElement): HudController {
               renderStats.geometries !== undefined && renderStats.textures !== undefined
                 ? ` · ${renderStats.geometries} GEO · ${renderStats.textures} TEX`
                 : '';
+            const heapStr = renderStats.heapMb !== undefined ? ` · ${renderStats.heapMb}MB` : '';
             const chunkStr = renderStats.chunks !== undefined ? ` · ${renderStats.chunks} CHK` : '';
             const biomeStr = renderStats.biome ? ` · ${renderStats.biome.toUpperCase()}` : '';
             const seedStr = renderStats.seed ? ` · ${renderStats.seed}` : '';
-            fpsEl.textContent = `${fps} FPS${msStr} · ${renderStats.calls} DC · ${triStr} Δ${memStr}${chunkStr}${biomeStr}${seedStr}${moodSuffix}`;
+            fpsEl.textContent = `${fps} FPS${msStr} · ${renderStats.calls} DC · ${triStr} Δ${memStr}${heapStr}${chunkStr}${biomeStr}${seedStr}${moodSuffix}`;
           } else {
             fpsEl.textContent = `${fps} FPS${moodSuffix}`;
           }

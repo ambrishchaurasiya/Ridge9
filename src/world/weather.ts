@@ -17,6 +17,7 @@ export interface WeatherSystem {
   rainMesh: THREE.LineSegments;
   mistGroup: THREE.Group;
   setMoodAndShift: (moodId: TimeOfDayId, isStormShift: boolean) => void;
+  setWeatherOverride: (mode: 'auto' | 'clear' | 'mist' | 'rain' | 'thunderstorm') => void;
   setQualityEnabled: (enabled: boolean) => void;
   setRainDrawCount: (count: number) => void;
   setShelters: (shelters: ShelterBox[]) => void;
@@ -428,11 +429,45 @@ export function createWeatherSystem(): WeatherSystem {
   let shakeAmount = 0;
   const pendingThunders: Array<{ remaining: number; strength: number }> = [];
 
+  let weatherOverride: 'auto' | 'clear' | 'mist' | 'rain' | 'thunderstorm' = 'auto';
+  const applyOverride = () => {
+    if (weatherOverride === 'clear') {
+      targetRain = 0.0;
+      targetWind = 0.25;
+      targetMist = 0.14;
+    } else if (weatherOverride === 'mist') {
+      targetRain = 0.0;
+      targetWind = 0.35;
+      targetMist = 0.92;
+      mistMat.color.setHex(0xc8d2dc);
+    } else if (weatherOverride === 'rain') {
+      targetRain = 0.85;
+      targetWind = 1.05;
+      targetMist = 0.65;
+      mistMat.color.setHex(0x8896a4);
+      rainUniforms.uColor.value.setHex(0xc4d4e4);
+    } else if (weatherOverride === 'thunderstorm') {
+      targetRain = 1.0;
+      targetWind = 1.55;
+      targetMist = 0.80;
+      mistMat.color.setHex(0x6d7c8a);
+      rainUniforms.uColor.value.setHex(0xc4d4e4);
+    }
+  };
+
   return {
     group,
     rainMesh,
     mistGroup,
+    setWeatherOverride(mode) {
+      weatherOverride = mode;
+      if (mode !== 'auto') applyOverride();
+    },
     setMoodAndShift(moodId: TimeOfDayId, isStormShift: boolean) {
+      if (weatherOverride !== 'auto') {
+        applyOverride();
+        return;
+      }
       if (moodId === 5 || isStormShift) {
         targetRain = moodId === 5 ? 1.0 : 0.72;
         targetWind = moodId === 5 ? 1.55 : 1.15;

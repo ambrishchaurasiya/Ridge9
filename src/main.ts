@@ -40,13 +40,21 @@ import { createLoadingScreen } from './ui/loadingScreen';
 import { createMainMenu } from './ui/mainMenu';
 import { createNoteOverlay } from './ui/noteOverlay';
 import { createRadioOverlay } from './ui/radioOverlay';
+import {
+  createSandboxHud,
+  type ExploreSpawnId,
+  type ExploreStartOptions,
+  type ExploreWeatherMode,
+} from './ui/sandboxHud';
 import { createSectorMap } from './ui/sectorMap';
 import { createSettingsOverlay } from './ui/settingsOverlay';
 import { createBiomeAtmosphereFX } from './world/atmosphere';
 import {
   BIOME_ATMOSPHERES,
+  SEA_LEVEL,
   getBiomeAt,
   getWorldHeight,
+  getWorldNormal,
   getWorldPois,
   type BiomeId,
   type WorldPoi,
@@ -60,7 +68,7 @@ import { createGroundCover } from './world/groundCover';
 import { createLake } from './world/lake';
 import { createLandmarks } from './world/landmarks';
 import { createProceduralTextureLibrary } from './world/proceduralTextures';
-import { DEFAULT_WORLD_SEED, getWorldSeed, setWorldSeed } from './world/seed';
+import { DEFAULT_WORLD_SEED, generateRandomSeed, getWorldSeed, setWorldSeed } from './world/seed';
 import { createSkyDome } from './world/sky';
 import { STORY_NOTES, createStoryNotesWorld, getDispatchIntroForShift, type StoryNoteDef } from './world/storyNotes';
 import { createTerrainMesh } from './world/terrain';
@@ -126,7 +134,7 @@ export interface Ridge9DebugHandle {
     inVehicle: boolean;
     summary: ReturnType<AnomalyManager['getSummary']>;
   };
-  getRenderStats: () => { calls: number; triangles: number; geometries: number; textures: number; trees: number; clutter: number; mood: string; biome: string };
+  getRenderStats: () => { calls: number; triangles: number; geometries: number; textures: number; heapMb?: number; trees: number; clutter: number; mood: string; biome: string };
   getAssetStats: () => { cc0Active: boolean; textures: number; hdris: number; models: number; characters: number; placedProps: number };
   setStalkerDemo: (active: boolean, x?: number, z?: number) => void;
   getActorStats: () => { playerBodyLoaded: boolean; stalkerLoaded: boolean; dropInOverrides: number };
@@ -141,6 +149,8 @@ export interface Ridge9DebugHandle {
   setAnisotropy: (lv: AnisotropyLevel) => void;
   snapToolsNow: () => void;
   auditScene: () => Array<{ name: string; meshes: number; inst: number; shadow: number; vis: boolean }>;
+  startExplore: (opts: ExploreStartOptions) => void;
+  setExplorePanelOpen: (open: boolean) => void;
 }
 
 declare global {
@@ -422,6 +432,20 @@ async function bootstrap(): Promise<void> {
     lake.setHeightFog(activePreset.fog.color, mistDensity * 1.15, mistTop);
   };
 
+  const MOOD_TO_HDRI: Record<TimeOfDayId, 'sunset' | 'twilight' | 'night' | 'dawn' | 'overcast'> = {
+    1: 'sunset',
+    2: 'twilight',
+    3: 'night',
+    4: 'dawn',
+    5: 'overcast',
+  };
+
+  let exploreMode = false;
+  let exploreSurvivalHazards = false;
+  let exploreTimeMinutes = 19 * 60; // Default Golden Sunset (19:00)
+  let exploreTimeFrozen = false;
+  let exploreWeatherMode: ExploreWeatherMode = 'auto';
+
   const selectMood = (id: TimeOfDayId, showToast = true) => {
     activePreset = lighting.applyPreset(id, sky.material, sky.iblScene);
     terrain.setCloudShadows(activePreset.terrain.cloudShadowStrength);
@@ -440,6 +464,16 @@ async function bootstrap(): Promise<void> {
     syncWeatherToMood(id);
     if (showToast) {
       hud.showMoodToast(activePreset.label, id);
+    }
+    // Lazy-load matching HDRI in background if not yet cached!
+    const hdriSlot = MOOD_TO_HDRI[id];
+    if (hdriSlot && !cc0.hdris[hdriSlot]) {
+      void cc0.loadHdriSlot(hdriSlot).then((tex) => {
+        if (tex && activePreset.id === id) {
+          lighting.setHdriEnvironments(cc0.hdris);
+          lighting.applyPreset(id, sky.material, sky.iblScene);
+        }
+      });
     }
   };
   selectMood(1, false);
@@ -624,6 +658,10 @@ async function bootstrap(): Promise<void> {
     }
     const def = shiftClock.start(shiftId);
     sound.stopDawnTheme();
+    exploreMode = false;
+    chunkManager.setRingRadius(
+      settings.qualityTier === 'low' ? 2 : settings.qualityTier === 'ultra' ? 4 : 3,
+    );
     anomalyManager.reset(shiftId === 'tutorial' ? 6 : 12);
     survival.reset(shiftId);
     fuelWarningShown = false;
@@ -832,6 +870,11 @@ async function bootstrap(): Promise<void> {
       radioTransmitTimer = null;
     }
     sound.stopDawnTheme();
+    exploreMode = false;
+    exploreWeatherMode = 'auto';
+    weather.setWeatherOverride('auto');
+    sandboxHud.setActive(false);
+    chunkManager.setRingRadius(2);
     anomalyManager.clearAll();
     shiftClock.reset();
     tools.reset();
@@ -889,7 +932,13 @@ async function bootstrap(): Promise<void> {
     weather.setQualityEnabled(spec.weatherEffectsEnabled);
     weather.setRainDrawCount(spec.rainDropCount);
     chunkManager.setRingRadius(
-      settings.qualityTier === 'low' ? 2 : settings.qualityTier === 'ultra' ? 4 : 3,
+      gamePhase === 'menu'
+        ? 2
+        : settings.qualityTier === 'low'
+          ? 2
+          : settings.qualityTier === 'ultra'
+            ? 4
+            : 3,
     );
     groundCover.setGrassCount(spec.grassCount);
     groundCover.setDrawDistance(DRAW_DISTANCE_RADIUS[settings.drawDistance]);
@@ -963,9 +1012,207 @@ async function bootstrap(): Promise<void> {
   gameOverlaysRef = gameOverlays;
   gameOverlays.setSeedLabel(getWorldSeed());
 
+  const readHeapMb = (): number | undefined => {
+    const perf = performance as unknown as { memory?: { usedJSHeapSize: number } };
+    return perf.memory ? Math.round(perf.memory.usedJSHeapSize / (1024 * 1024)) : undefined;
+  };
+
+  const applyExploreTimeMinutes = (mins: number) => {
+    const m = ((mins % 1440) + 1440) % 1440;
+    exploreTimeMinutes = m;
+    // Map 0..1440 smoothly to the nearest atmospheric mood preset
+    let mood: TimeOfDayId = 3;
+    if (m >= 5 * 60 && m < 8 * 60) mood = 4; // Dawn
+    else if (m >= 8 * 60 && m < 17 * 60 + 30) mood = 1; // Sun / Golden day
+    else if (m >= 17 * 60 + 30 && m < 19 * 60 + 30) mood = 1; // Sunset
+    else if (m >= 19 * 60 + 30 && m < 21 * 60) mood = 2; // Twilight
+    else mood = 3; // Night
+    if (exploreWeatherMode === 'thunderstorm') mood = 5;
+    if (activePreset.id !== mood) selectMood(mood, false);
+    tower.setClockMinutes(m);
+  };
+
+  const findDryFlatSpot = (preferredBiome?: BiomeId): { x: number; z: number; heading: number } => {
+    for (let attempt = 0; attempt < 90; attempt++) {
+      const x = (Math.random() * 2 - 1) * 1450;
+      const z = (Math.random() * 2 - 1) * 1450;
+      const y = getWorldHeight(x, z);
+      if (y < SEA_LEVEL + 2.5) continue;
+      if (preferredBiome && getBiomeAt(x, z) !== preferredBiome) continue;
+      const n = getWorldNormal(x, z);
+      if (n.y < 0.84) continue;
+      return { x, z, heading: Math.random() * Math.PI * 2 };
+    }
+    return { x: 0, z: 22, heading: 0 };
+  };
+
+  const resolveExploreSpawn = (spawn: ExploreSpawnId): { x: number; z: number; heading: number; isHub: boolean } => {
+    if (spawn === 'watchtower') {
+      return { x: TOWER_POS.x, z: TOWER_POS.z + 0.35, heading: 0, isHub: true };
+    }
+    const pois = getWorldPois();
+    if (spawn === 'town') {
+      const t = pois.find((p) => p.kind === 'town');
+      if (t) return { x: t.x + 24, z: t.z + 20, heading: t.rotY + Math.PI * 0.75, isHub: false };
+    }
+    if (spawn === 'lighthouse') {
+      const l = pois.find((p) => p.kind === 'lighthouse');
+      if (l) {
+        const sdx = l.seaDirX ?? 1;
+        const sdz = l.seaDirZ ?? 0;
+        return { x: l.x - sdx * 34, z: l.z - sdz * 34, heading: Math.atan2(sdx, sdz), isHub: false };
+      }
+    }
+    if (spawn === 'snow') return { ...findDryFlatSpot('snow'), isHub: false };
+    if (spawn === 'swamp') return { ...findDryFlatSpot('swamp'), isHub: false };
+    return { ...findDryFlatSpot(), isHub: false };
+  };
+
+  const travelToExploreSpawn = (spawn: ExploreSpawnId, flushNow = true) => {
+    const dest = resolveExploreSpawn(spawn);
+    inVehicle = false;
+    sound.updateVehicleAudio(false, 0, 0, false);
+
+    if (flushNow && !dest.isHub) {
+      const focus = new THREE.Vector3(dest.x, getWorldHeight(dest.x, dest.z), dest.z);
+      for (let i = 0; i < 20; i++) {
+        chunkManager.update(0.016, simTime, focus, colliderGrid, lighting.activeKeyDirection, lighting.fog.color, lighting.fog.density, activePreset.lights.keyIsMoon);
+      }
+    }
+
+    if (dest.isHub) {
+      player.setPose(TOWER_POS.x, TOWER_POS.z + 0.35, 0, -4);
+      jeep.setPose(COMPOUND_LAYOUT.jeepBay.x, COMPOUND_LAYOUT.jeepBay.z, COMPOUND_LAYOUT.jeepBay.rotY, false);
+    } else {
+      const py = Math.max(SEA_LEVEL + 0.6, getWorldHeight(dest.x, dest.z));
+      const yawDeg = (Math.atan2(-Math.sin(dest.heading), -Math.cos(dest.heading)) * 180) / Math.PI;
+      player.setFullPose(dest.x, py, dest.z, yawDeg, -4, false);
+      // Park 4x4 Jeep cleanly ahead-right of the player so it is immediately visible!
+      const fx = -Math.sin(dest.heading);
+      const fz = -Math.cos(dest.heading);
+      const rx = Math.cos(dest.heading);
+      const rz = -Math.sin(dest.heading);
+      const jx = dest.x + fx * 5.2 + rx * 2.4;
+      const jz = dest.z + fz * 5.2 + rz * 2.4;
+      jeep.setPose(jx, jz, dest.heading + Math.PI * 0.2, activePreset.id === 3 || activePreset.id === 2);
+    }
+    colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
+    syncWeatherShelters();
+    hud.showToast(
+      `EXPLORE · ${spawn.toUpperCase()} (${getBiomeAt(player.getFootPosition().x, player.getFootPosition().z).toUpperCase()})`,
+      2200,
+    );
+  };
+
+  const sandboxHud = createSandboxHud(uiRoot, {
+    onTimeMinutesChange: (mins) => applyExploreTimeMinutes(mins),
+    onFreezeTimeChange: (frozen) => {
+      exploreTimeFrozen = frozen;
+    },
+    onSelectMood: (moodId) => {
+      const presetMins: Record<TimeOfDayId, number> = {
+        1: 18 * 60 + 45,
+        2: 20 * 60 + 15,
+        3: 23 * 60 + 30,
+        4: 6 * 60 + 15,
+        5: 15 * 60,
+      };
+      exploreTimeMinutes = presetMins[moodId];
+      sandboxHud.syncTimeMinutes(exploreTimeMinutes);
+      selectMood(moodId, true);
+    },
+    onWeatherChange: (mode) => {
+      exploreWeatherMode = mode;
+      weather.setWeatherOverride(mode);
+      if (mode === 'auto') syncWeatherToMood(activePreset.id);
+      hud.showToast(`Weather: ${mode.toUpperCase()}`, 1400);
+    },
+    onTravel: (spawn) => {
+      travelToExploreSpawn(spawn, true);
+      if (gamePhase === 'playing') sandboxHud.setOpen(false);
+    },
+    onNewRandomSeed: () => {
+      const newSeed = generateRandomSeed();
+      applyWorldSeedAndRefresh(newSeed);
+      travelToExploreSpawn('random', true);
+      hud.showToast(`New World Seed: ${newSeed}`, 2400);
+    },
+    onToggleOpen: (open) => {
+      if (open) input.exitPointerLock();
+      else if (gamePhase === 'playing') input.requestPointerLock();
+    },
+  });
+
+  const startExplore = (opts: ExploreStartOptions) => {
+    sound.stopDawnTheme();
+    if (radioTransmitTimer !== null) {
+      window.clearTimeout(radioTransmitTimer);
+      radioTransmitTimer = null;
+    }
+    exploreMode = true;
+    exploreSurvivalHazards = opts.survivalHazards;
+    exploreTimeFrozen = false;
+    exploreTimeMinutes = 18 * 60 + 45;
+    exploreWeatherMode = 'auto';
+    weather.setWeatherOverride('auto');
+    sandboxHud.syncTimeMinutes(exploreTimeMinutes);
+    sandboxHud.syncWeather('auto');
+    sandboxHud.setActive(true);
+    sandboxHud.setOpen(false);
+
+    applyWorldSeedAndRefresh(opts.seed);
+    anomalyManager.clearAll();
+    survival.reset('tutorial');
+    tools.reset();
+    debugZoomOverride = null;
+    input.state.zoomHeld = false;
+    setPowerState(true, false);
+    tower.setDoorOpen(true);
+    compound.setCampfireLit(true);
+    openingDispatchTimer = -1;
+
+    radioOverlay.close();
+    sectorMap.close();
+    noteOverlay.close();
+    settingsOverlay.close();
+    gameOverlays.hidePause();
+    gameOverlays.hideEndScreens();
+    menu.setVisible(false);
+
+    gamePhase = 'playing';
+    sound.setPaused(false);
+    // Upgrade streaming ring radius now that user left Main Menu!
+    chunkManager.setRingRadius(
+      settings.qualityTier === 'low' ? 2 : settings.qualityTier === 'ultra' ? 4 : 3,
+    );
+    selectMood(1, false);
+    travelToExploreSpawn(opts.spawn, true);
+    input.requestPointerLock();
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyX' && exploreMode && gamePhase === 'playing' && !settingsOverlay.isOpen()) {
+      e.preventDefault();
+      sandboxHud.toggle();
+    }
+  });
+
   const menu = createMainMenu(uiRoot, {
-    onStartShift: (shiftId, worldSeed) => startShift(shiftId, worldSeed),
-    onContinueShift: () => continueSavedShift(),
+    onStartShift: (shiftId, worldSeed) => {
+      exploreMode = false;
+      exploreWeatherMode = 'auto';
+      weather.setWeatherOverride('auto');
+      sandboxHud.setActive(false);
+      startShift(shiftId, worldSeed);
+    },
+    onStartExplore: (opts) => startExplore(opts),
+    onContinueShift: () => {
+      exploreMode = false;
+      exploreWeatherMode = 'auto';
+      weather.setWeatherOverride('auto');
+      sandboxHud.setActive(false);
+      continueSavedShift();
+    },
     onOpenSettings: () => {
       settingsReturnTo = 'menu';
       menu.setVisible(false);
@@ -1502,6 +1749,7 @@ async function bootstrap(): Promise<void> {
           triangles: pp.triangles,
           geometries: renderer.info.memory.geometries,
           textures: renderer.info.memory.textures,
+          heapMb: readHeapMb(),
           trees: forest.treeCount,
           clutter: forest.clutterCount,
           mood: activePreset.label,
@@ -1587,6 +1835,12 @@ async function bootstrap(): Promise<void> {
           });
           return { name: ch.name || ch.type, meshes, inst, shadow, vis: ch.visible };
         }).filter((r) => r.meshes + r.inst > 0);
+      },
+      startExplore(opts) {
+        startExplore(opts);
+      },
+      setExplorePanelOpen(open) {
+        sandboxHud.setOpen(open);
       },
     };
   }
@@ -1819,7 +2073,27 @@ async function bootstrap(): Promise<void> {
 
     camera.getWorldDirection(tmpCamDir);
 
-    if (gamePhase === 'playing' && !noteReading) {
+    if (gamePhase === 'playing' && !noteReading && exploreMode) {
+      if (!exploreTimeFrozen) {
+        exploreTimeMinutes = (exploreTimeMinutes + simDt * 0.35) % 1440;
+        tower.setClockMinutes(exploreTimeMinutes);
+      }
+      if (exploreSurvivalHazards) {
+        const nearStove = insideCabin && camera.position.distanceTo(stoveWorldPos) < 3.6;
+        const nearCampfire = compound.isCampfireLit() && camera.position.distanceTo(compound.campfireWorldPos) < 4.5;
+        const nearBrazier = camera.position.distanceTo(trailWorld.brazierWorldPos) < 4.8;
+        lastSurvival = survival.update({
+          dt: simDt,
+          elapsedTime: simTime,
+          shiftId: 'night2',
+          moodId: activePreset.id,
+          rainIntensity: lastWeatherState.rainIntensity,
+          inVehicleCab: inVehicle && jeep.getState().cameraMode === 'cab',
+          nearHeatSource: nearStove || nearCampfire || nearBrazier,
+          insideTowerCabin: insideCabin,
+        });
+      }
+    } else if (gamePhase === 'playing' && !noteReading) {
       // Opening Dispatch narrative radio check-in at 0:02s
       if (openingDispatchTimer >= 0) {
         openingDispatchTimer -= simDt;
@@ -2063,7 +2337,9 @@ async function bootstrap(): Promise<void> {
     camera.position.x = savedCamX;
     camera.position.y = savedCamY;
 
-    const objInfo = buildObjectives(gamePhase === 'playing' || gamePhase === 'paused');
+    const objInfo = exploreMode
+      ? { title: '', items: [] as ObjectiveItem[], hints: [] as TutorialKeyHint[] }
+      : buildObjectives(gamePhase === 'playing' || gamePhase === 'paused');
     const js = jeep.getState();
     const chunkStats = chunkManager.getStats();
 
@@ -2077,6 +2353,7 @@ async function bootstrap(): Promise<void> {
         triangles: ppStats.triangles,
         geometries: renderer.info.memory.geometries,
         textures: renderer.info.memory.textures,
+        heapMb: readHeapMb(),
         frameMs,
         chunks: chunkStats.loadedChunks,
         biome: activeBiome,
@@ -2084,7 +2361,7 @@ async function bootstrap(): Promise<void> {
       },
       activePreset.label,
       {
-        visible: gamePhase === 'playing' || gamePhase === 'paused',
+        visible: (gamePhase === 'playing' || gamePhase === 'paused') && !exploreMode,
         shiftLabel: shiftClock.currentShift.id.toUpperCase().replace('NIGHT', 'NIGHT '),
         clockText: shiftClock.getFormattedClock(),
         trust: anomalyManager.trust,

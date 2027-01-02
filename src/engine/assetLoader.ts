@@ -85,9 +85,10 @@ export interface ScannedPbrSet {
 export interface LoadedCC0Assets {
   active: boolean;
   textures: Partial<Record<TextureSlotName, ScannedPbrSet>>;
-  hdris: Partial<Record<HdriSlotName, THREE.Texture>>; // Pre-filtered PMREM textures
+  hdris: Partial<Record<HdriSlotName, THREE.Texture>>; // Pre-filtered PMREM textures (lazy loaded!)
   models: Partial<Record<ModelSlotName, GLTF>>;
   characters: Partial<Record<CharacterSlotName, GLTF>>;
+  loadHdriSlot: (slot: HdriSlotName) => Promise<THREE.Texture | undefined>;
   applyAnisotropy: (level: number, maxGpuAnisotropy: number) => void;
   dispose: () => void;
 }
@@ -109,10 +110,50 @@ interface AssetManifest {
 
 export type LoadProgressCallback = (progress01: number, label: string) => void;
 
+const ASSET_TIMEOUT_MS = 8000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T, label: string): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        if (import.meta.env.DEV) {
+          console.warn(`[assetLoader] Timeout (${ms}ms) loading ${label}, falling back.`);
+        }
+        resolve(fallback);
+      }
+    }, ms);
+    promise.then(
+      (val) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(val);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(fallback);
+        }
+      },
+    );
+  });
+}
+
+function yieldToMain(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
 /**
- * Loads human-made CC0 Poly Haven PBR textures (4K/2K), 2K HDR environments (PMREM),
- * 39 photoscanned glTF props, AND MIT Microsoft Rocketbox rigged human/animal GLBs + animations.
- * Uses strictly relative `./` URLs so Vite `base: './'` and Electron `file://` work seamlessly.
+ * Non-blocking, memory-hygienic asset loader (Milestone 15):
+ * - Loads optimized 1K/512 PBR textures & 512px prop textures in small batches (concurrency 3),
+ *   yielding requestAnimationFrame between batches so Electron NEVER hangs!
+ * - Lazy-loads HDRIs: only `sunset.hdr` (512x256) loads & PMREM-bakes on startup; other HDRIs
+ *   load on-demand via `loadHdriSlot(slot)` and immediately dispose raw equirectangular float buffers.
+ * - Hard 8s per-asset timeout with clean procedural fallback.
  */
 export async function loadCC0Assets(
   renderer: THREE.WebGLRenderer,
@@ -124,6 +165,8 @@ export async function loadCC0Assets(
   const characters: Partial<Record<CharacterSlotName, GLTF>> = {};
   const allTextures: THREE.Texture[] = [];
   const pmremRTs: THREE.WebGLRenderTarget[] = [];
+  const hdriUrls: Partial<Record<HdriSlotName, string>> = {};
+  const hdriInFlight = new Map<HdriSlotName, Promise<THREE.Texture | undefined>>();
 
   const applyAnisoToGltf = (gltf: GLTF | undefined, clamped: number) => {
     if (!gltf) return;
@@ -143,12 +186,64 @@ export async function loadCC0Assets(
     });
   };
 
+  const rgbeLoader = new RGBELoader();
+  let disposed = false;
+
+  const loadHdriSlot = async (slot: HdriSlotName): Promise<THREE.Texture | undefined> => {
+    if (disposed) return undefined;
+    if (hdris[slot]) return hdris[slot];
+    const url = hdriUrls[slot];
+    if (!url) return undefined;
+    const existing = hdriInFlight.get(slot);
+    if (existing) return existing;
+
+    const p = withTimeout(
+      new Promise<THREE.Texture | undefined>((resolve) => {
+        rgbeLoader.load(
+          url,
+          (hdrTex) => {
+            if (disposed) {
+              hdrTex.dispose();
+              resolve(undefined);
+              return;
+            }
+            hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+            const pmrem = new THREE.PMREMGenerator(renderer);
+            pmrem.compileEquirectangularShader();
+            const envRT = pmrem.fromEquirectangular(hdrTex);
+            hdrTex.dispose(); // Immediately free raw float equirectangular buffer!
+            pmrem.dispose();
+            pmremRTs.push(envRT);
+            hdris[slot] = envRT.texture;
+            resolve(envRT.texture);
+          },
+          undefined,
+          (err) => {
+            if (import.meta.env.DEV) {
+              console.warn(`[assetLoader] Failed HDRI '${slot}' (${url}):`, err);
+            }
+            resolve(undefined);
+          },
+        );
+      }),
+      ASSET_TIMEOUT_MS,
+      undefined,
+      `hdri:${slot}`,
+    ).finally(() => {
+      hdriInFlight.delete(slot);
+    });
+
+    hdriInFlight.set(slot, p);
+    return p;
+  };
+
   const makeResult = (active: boolean): LoadedCC0Assets => ({
     active,
     textures,
     hdris,
     models,
     characters,
+    loadHdriSlot,
     applyAnisotropy(level: number, maxGpuAnisotropy: number) {
       const clamped = level <= 0 ? 1 : Math.max(1, Math.min(level, maxGpuAnisotropy));
       for (const tex of allTextures) {
@@ -161,6 +256,7 @@ export async function loadCC0Assets(
       for (const gltf of Object.values(characters)) applyAnisoToGltf(gltf, clamped);
     },
     dispose() {
+      disposed = true;
       allTextures.forEach((t) => t.dispose());
       pmremRTs.forEach((rt) => rt.dispose());
       const disposeGltf = (gltf?: GLTF) => {
@@ -180,18 +276,25 @@ export async function loadCC0Assets(
   onProgress?.(0.03, 'Reading asset manifest…');
   let manifest: AssetManifest | null = null;
   try {
-    const res = await fetch('./assets-manifest.json', { cache: 'no-cache' });
-    if (!res.ok) return makeResult(false);
+    const res = await withTimeout(
+      fetch('./assets-manifest.json', { cache: 'no-cache' }),
+      ASSET_TIMEOUT_MS,
+      null,
+      'assets-manifest.json',
+    );
+    if (!res || !res.ok) return makeResult(false);
     manifest = (await res.json()) as AssetManifest;
   } catch {
     return makeResult(false);
   }
 
+  Object.assign(hdriUrls, manifest.hdris ?? {});
+
   const texEntries = Object.entries(manifest.textures ?? {}) as Array<[TextureSlotName, ManifestTextureEntry]>;
-  const hdriEntries = Object.entries(manifest.hdris ?? {}) as Array<[HdriSlotName, string]>;
   const modelEntries = Object.entries(manifest.models ?? {}) as Array<[ModelSlotName, { url: string }]>;
   const charEntries = Object.entries(manifest.characters ?? {}) as Array<[CharacterSlotName, string]>;
-  const totalSteps = Math.max(1, texEntries.length + hdriEntries.length + modelEntries.length + charEntries.length);
+  // Startup only loads the single active mood HDRI (`sunset`); others lazy-load on switch!
+  const totalSteps = Math.max(1, texEntries.length + 1 + modelEntries.length + charEntries.length);
   let doneSteps = 0;
   const tick = (phase: string, detail: string) => {
     doneSteps += 1;
@@ -199,35 +302,37 @@ export async function loadCC0Assets(
   };
 
   const texLoader = new THREE.TextureLoader();
-  const rgbeLoader = new RGBELoader();
   const gltfLoader = new GLTFLoader();
   await MeshoptDecoder.ready;
   gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
   const defaultAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
 
   const loadTex = (url: string, isColor: boolean): Promise<THREE.Texture | undefined> =>
-    new Promise((resolve) => {
-      texLoader.load(
-        url,
-        (t) => {
-          t.wrapS = THREE.RepeatWrapping;
-          t.wrapT = THREE.RepeatWrapping;
-          t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-          t.anisotropy = defaultAniso;
-          t.needsUpdate = true;
-          allTextures.push(t);
-          resolve(t);
-        },
-        undefined,
-        () => resolve(undefined),
-      );
-    });
+    withTimeout(
+      new Promise<THREE.Texture | undefined>((resolve) => {
+        texLoader.load(
+          url,
+          (t) => {
+            t.wrapS = THREE.RepeatWrapping;
+            t.wrapT = THREE.RepeatWrapping;
+            t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+            t.anisotropy = defaultAniso;
+            t.needsUpdate = true;
+            allTextures.push(t);
+            resolve(t);
+          },
+          undefined,
+          () => resolve(undefined),
+        );
+      }),
+      ASSET_TIMEOUT_MS,
+      undefined,
+      url,
+    );
 
-  // 1. PBR Surfaces (4K hero + 2K core/biome) — batched sequentially per 4 sets to stay memory-friendly
-  for (let i = 0; i < texEntries.length; i += 4) {
-    const batch = texEntries.slice(i, i + 4);
+  // 1. Optimized PBR Surfaces (concurrency 3 + frame yields -> zero main-thread hang!)
+  for (let i = 0; i < texEntries.length; i += 3) {
+    const batch = texEntries.slice(i, i + 3);
     await Promise.all(
       batch.map(async ([slot, entry]) => {
         const [map, normalMap, roughnessMap, aoMap] = await Promise.all([
@@ -242,38 +347,20 @@ export async function loadCC0Assets(
         tick('Loading PBR Surfaces', slot.replace(/_/g, ' '));
       }),
     );
+    await yieldToMain();
   }
 
-  // 2. 2K HDR Environments -> PMREMGenerator
-  for (const [slot, url] of hdriEntries) {
-    await new Promise<void>((resolve) => {
-      rgbeLoader.load(
-        url,
-        (hdrTex) => {
-          hdrTex.mapping = THREE.EquirectangularReflectionMapping;
-          const envRT = pmrem.fromEquirectangular(hdrTex);
-          pmremRTs.push(envRT);
-          hdris[slot] = envRT.texture;
-          hdrTex.dispose();
-          tick('Loading HDRI Skies', slot.replace(/_/g, ' '));
-          resolve();
-        },
-        undefined,
-        () => {
-          tick('Loading HDRI Skies', `${slot} (fallback)`);
-          resolve();
-        },
-      );
-    });
-  }
-  pmrem.dispose();
+  // 2. Startup HDRI ONLY (`sunset.hdr` — others lazy-load on mood switch!)
+  await loadHdriSlot('sunset');
+  tick('Loading Sky HDRI', 'sunset');
+  await yieldToMain();
 
-  // 3. Static Poly Haven glTF Props
-  for (let i = 0; i < modelEntries.length; i += 5) {
-    const batch = modelEntries.slice(i, i + 5);
+  // 3. Static Poly Haven glTF Props (concurrency 3 + frame yields)
+  for (let i = 0; i < modelEntries.length; i += 3) {
+    const batch = modelEntries.slice(i, i + 3);
     await Promise.all(
-      batch.map(
-        ([slot, entry]) =>
+      batch.map(([slot, entry]) =>
+        withTimeout(
           new Promise<void>((resolve) => {
             gltfLoader.load(
               entry.url,
@@ -289,34 +376,47 @@ export async function loadCC0Assets(
               },
             );
           }),
+          ASSET_TIMEOUT_MS,
+          undefined,
+          `model:${slot}`,
+        ),
       ),
     );
+    await yieldToMain();
   }
 
-  // 4. MIT Rocketbox Rigged Characters & Shared Animations
-  await Promise.all(
-    charEntries.map(
-      ([slot, url]) =>
-        new Promise<void>((resolve) => {
-          gltfLoader.load(
-            url,
-            (gltf) => {
-              characters[slot] = gltf;
-              tick('Loading Characters', slot.replace(/_/g, ' '));
-              resolve();
-            },
-            undefined,
-            (err) => {
-              if (import.meta.env.DEV) {
-                console.warn(`[assetLoader] Failed to load character '${slot}' (${url}):`, err);
-              }
-              tick('Loading Characters', `${slot} (fallback)`);
-              resolve();
-            },
-          );
-        }),
-    ),
-  );
+  // 4. MIT Rocketbox Rigged Characters & Shared Animations (concurrency 2 + frame yields)
+  for (let i = 0; i < charEntries.length; i += 2) {
+    const batch = charEntries.slice(i, i + 2);
+    await Promise.all(
+      batch.map(([slot, url]) =>
+        withTimeout(
+          new Promise<void>((resolve) => {
+            gltfLoader.load(
+              url,
+              (gltf) => {
+                characters[slot] = gltf;
+                tick('Loading Characters', slot.replace(/_/g, ' '));
+                resolve();
+              },
+              undefined,
+              (err) => {
+                if (import.meta.env.DEV) {
+                  console.warn(`[assetLoader] Failed character '${slot}' (${url}):`, err);
+                }
+                tick('Loading Characters', `${slot} (fallback)`);
+                resolve();
+              },
+            );
+          }),
+          ASSET_TIMEOUT_MS,
+          undefined,
+          `character:${slot}`,
+        ),
+      ),
+    );
+    await yieldToMain();
+  }
 
   onProgress?.(1.0, 'Entering Ridge 9…');
   const hasAny =
