@@ -49,8 +49,9 @@ export function createStalkerActor(assets: LoadedCC0Assets): StalkerActorBundle 
   let headBone: THREE.Object3D | null = null;
   let spineBone: THREE.Object3D | null = null;
   model.traverse((obj) => {
-    if (obj.name === 'Bip01 Head') headBone = obj;
-    if (obj.name === 'Bip01 Spine1') spineBone = obj;
+    const key = obj.name.replace(/[\s_.-]/g, '').toLowerCase();
+    if (key === 'bip01head') headBone = obj;
+    if (key === 'bip01spine1') spineBone = obj;
     if (obj instanceof THREE.Mesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;

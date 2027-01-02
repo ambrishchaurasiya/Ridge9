@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { InputState } from '../engine/input';
-import { OUTER_EXPLORE_LIMIT, getWorldHeight } from './biomes';
+import { OUTER_EXPLORE_LIMIT, getWorldHeight, getWorldNormal } from './biomes';
 import { COMPOUND_LAYOUT, type ShelterBox, type SpatialColliderGrid } from './colliders';
 import { TOWER_POS, WATER_LEVEL } from './constants';
 import { mergeStaticChildrenInGroup } from './geoBatch';
@@ -402,6 +402,8 @@ export function createForestryJeep(): ForestryJeepBundle {
 
     const blend = 1 - Math.exp(-10.0 * Math.max(dt, 0.016));
     posY += (avgY - posY) * blend;
+    // Strict anti-subterranean clamp so the 4x4 never dips under a ridge crest
+    if (posY < avgY - 0.05) posY = avgY - 0.05;
     currentPitch += (targetPitch - currentPitch) * blend;
     currentRoll += (targetRoll - currentRoll) * blend;
 
@@ -411,6 +413,9 @@ export function createForestryJeep(): ForestryJeepBundle {
   applyTerrainPose(1.0);
 
   const tmpVec = new THREE.Vector3();
+  const tmpCabOffset = new THREE.Vector3();
+  const tmpChaseBack = new THREE.Vector3();
+  const yAxis = new THREE.Vector3(0, 1, 0);
   const gridRes = { x: 0, z: 0, hit: false };
 
   return {
@@ -515,10 +520,15 @@ export function createForestryJeep(): ForestryJeepBundle {
           suspVel -= 0.45;
         }
 
-        // Prevent driving straight into deep lake water
+        // Prevent driving straight into deep lake/ocean water or sheer cliff walls
         const nextH = getWorldHeight(gridRes.x, gridRes.z);
+        const prevH = getWorldHeight(posX, posZ);
+        const steepCliff = nextH > prevH + 0.05 && getWorldNormal(gridRes.x, gridRes.z).y < 0.57;
         if (nextH < WATER_LEVEL + 0.08) {
           speed *= -0.25;
+        } else if (steepCliff) {
+          speed *= 0.2;
+          suspVel -= 0.35;
         } else {
           posX = gridRes.x;
           posZ = gridRes.z;
@@ -603,9 +613,9 @@ export function createForestryJeep(): ForestryJeepBundle {
       if (driving) {
         group.updateMatrixWorld();
         if (cameraMode === 'cab') {
-          const cabOffset = new THREE.Vector3(0.46, 1.66 + suspBounce * 0.4, 0.04);
-          cabOffset.applyMatrix4(group.matrixWorld);
-          camera.position.copy(cabOffset);
+          tmpCabOffset.set(0.46, 1.66 + suspBounce * 0.4, 0.04);
+          tmpCabOffset.applyMatrix4(group.matrixWorld);
+          camera.position.copy(tmpCabOffset);
           camera.rotation.order = 'YXZ';
           camera.rotation.set(
             currentPitch + lookPitchOffset,
@@ -614,11 +624,11 @@ export function createForestryJeep(): ForestryJeepBundle {
             'YXZ',
           );
         } else {
-          const chaseBack = new THREE.Vector3(0, 3.35, -7.2);
-          chaseBack.applyAxisAngle(new THREE.Vector3(0, 1, 0), heading + lookYawOffset);
-          const cx = posX + chaseBack.x;
-          const cz = posZ + chaseBack.z;
-          const cy = Math.max(getWorldHeight(cx, cz) + 1.4, posY + chaseBack.y);
+          tmpChaseBack.set(0, 3.35, -7.2);
+          tmpChaseBack.applyAxisAngle(yAxis, heading + lookYawOffset);
+          const cx = posX + tmpChaseBack.x;
+          const cz = posZ + tmpChaseBack.z;
+          const cy = Math.max(getWorldHeight(cx, cz) + 1.4, posY + tmpChaseBack.y);
           camera.position.lerp(tmpVec.set(cx, cy, cz), 1 - Math.exp(-8.5 * clampedDt));
           camera.lookAt(posX, posY + 1.45, posZ);
         }

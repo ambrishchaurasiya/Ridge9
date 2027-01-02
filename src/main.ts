@@ -229,6 +229,7 @@ async function bootstrap(): Promise<void> {
     textures,
     cc0.textures.forest_floor,
     cc0.textures.dirt_trail,
+    getWorldHeight,
   );
   scene.add(terrain.mesh);
 
@@ -265,7 +266,7 @@ async function bootstrap(): Promise<void> {
   const jeep = createForestryJeep();
   scene.add(jeep.group);
 
-  const chunkManager = createChunkManager(cc0);
+  const chunkManager = createChunkManager(cc0, forest.sharedAssets);
   scene.add(chunkManager.group);
 
   const biomeFX = createBiomeAtmosphereFX();
@@ -446,6 +447,10 @@ async function bootstrap(): Promise<void> {
   let exploreTimeFrozen = false;
   let exploreWeatherMode: ExploreWeatherMode = 'auto';
 
+  let lastHdrBakeMs = 0;
+  let pendingHdriTimer: number | null = null;
+  let lastTurnTimeMs = 0;
+
   const selectMood = (id: TimeOfDayId, showToast = true) => {
     activePreset = lighting.applyPreset(id, sky.material, sky.iblScene);
     terrain.setCloudShadows(activePreset.terrain.cloudShadowStrength);
@@ -465,14 +470,25 @@ async function bootstrap(): Promise<void> {
     if (showToast) {
       hud.showMoodToast(activePreset.label, id);
     }
-    // Lazy-load matching HDRI in background if not yet cached!
+    // Lazy-load & apply matching HDRI off the active input/turn frame to avoid mid-steering stalls!
     const hdriSlot = MOOD_TO_HDRI[id];
     if (hdriSlot && !cc0.hdris[hdriSlot]) {
       void cc0.loadHdriSlot(hdriSlot).then((tex) => {
-        if (tex && activePreset.id === id) {
+        if (!tex || activePreset.id !== id) return;
+        if (pendingHdriTimer !== null) window.clearTimeout(pendingHdriTimer);
+        const applyWhenCalm = () => {
+          pendingHdriTimer = null;
+          if (activePreset.id !== id) return;
+          if (performance.now() - lastTurnTimeMs < 180) {
+            pendingHdriTimer = window.setTimeout(applyWhenCalm, 120);
+            return;
+          }
+          const t0 = performance.now();
           lighting.setHdriEnvironments(cc0.hdris);
           lighting.applyPreset(id, sky.material, sky.iblScene);
-        }
+          lastHdrBakeMs = performance.now() - t0;
+        };
+        pendingHdriTimer = window.setTimeout(applyWhenCalm, 60);
       });
     }
   };
@@ -1900,11 +1916,22 @@ async function bootstrap(): Promise<void> {
 
   const tmpColorScratch = new THREE.Color();
   const tmpBiomeColorScratch = new THREE.Color();
+  let prevFrameMs = 12;
+  let skippedChunkFrames = 0;
+  let lastCamYaw = 0;
+  let spikeLogCount = 0;
+
   const tick = (now: number) => {
     rafId = requestAnimationFrame(tick);
     if (webglLost) return;
+    const tickStartMs = performance.now();
     const rawDt = Math.max(0, Math.min((now - lastTime) / 1000, 0.05));
     lastTime = now;
+
+    if (Math.abs(camera.rotation.y - lastCamYaw) > 0.012) {
+      lastCamYaw = camera.rotation.y;
+      lastTurnTimeMs = tickStartMs;
+    }
 
     // Gate ALL simulation timers, animations, physics, weather & audio while paused!
     const isPaused = gamePhase === 'paused';
@@ -1934,6 +1961,7 @@ async function bootstrap(): Promise<void> {
     let footstepAllowed = false;
     let moveSpeed = 0;
     let moveGait: 'crouch' | 'walk' | 'sprint' = 'walk';
+    const physicsStartMs = performance.now();
     if (activePlay && !inVehicle) {
       const moveRes = player.update(dt, input.state, toolsState.swayPitch, toolsState.swayYaw, {
         doorOpen: tower.isDoorOpen(),
@@ -2000,6 +2028,7 @@ async function bootstrap(): Promise<void> {
     } else {
       sound.updateVehicleAudio(false, 0, 0, false);
     }
+    const physicsMs = performance.now() - physicsStartMs;
 
     // 1. Weather, Lightning Flashes, Wind Sway, God Rays, Fireflies, Pollen & Global Rain
     if (!isPaused) {
@@ -2186,6 +2215,14 @@ async function bootstrap(): Promise<void> {
 
     // Dynamic ambient soundscape (automatically silent while paused!)
     const anomSummary = anomalyManager.getSummary();
+    const activeBiome = getBiomeAt(camera.position.x, camera.position.z);
+    const outerDist = Math.max(Math.abs(camera.position.x), Math.abs(camera.position.z));
+    const seaProx =
+      outerDist > 505 && (activeBiome === 'ocean' || activeBiome === 'coast')
+        ? 1.0
+        : outerDist > 505 && camera.position.y < SEA_LEVEL + 18
+          ? Math.max(0, 1.0 - (camera.position.y - SEA_LEVEL) / 18) * 0.55
+          : 0.0;
     if (!isPaused) {
       sound.updateAmbience(dt, {
         insideCabin: insideCabin || (inVehicle && jeep.getState().cameraMode === 'cab'),
@@ -2198,6 +2235,7 @@ async function bootstrap(): Promise<void> {
         powerOnline,
         surgeActive: surgeGreen,
         menuActive: gamePhase === 'menu',
+        surfAmount: seaProx,
         elapsedTime: simTime,
       });
     }
@@ -2246,7 +2284,6 @@ async function bootstrap(): Promise<void> {
     const interactTarget = activePlay ? getCombinedInteractTarget(camera.position, tmpCamDir) : null;
 
     // 1b. Stream outer 256m deterministic chunks & smoothly lerp biome atmosphere/particles
-    const activeBiome = getBiomeAt(camera.position.x, camera.position.z);
     const biomeAtmo = BIOME_ATMOSPHERES[activeBiome];
     const atmoLerp = Math.max(0, Math.min(1, 1 - Math.exp(-1.5 * Math.max(0, Math.min(rawDt, 0.1)))));
     const targetFogColor = tmpColorScratch.setHex(activePreset.fog.color);
@@ -2257,6 +2294,10 @@ async function bootstrap(): Promise<void> {
     const targetFogDensity = activePreset.fog.density * biomeAtmo.fogDensityMul;
     lighting.fog.density += (targetFogDensity - lighting.fog.density) * atmoLerp;
 
+    const chunkStartMs = performance.now();
+    const allowChunkBuild = prevFrameMs <= 22.0 || gamePhase === 'menu' || skippedChunkFrames >= 3;
+    if (allowChunkBuild) skippedChunkFrames = 0;
+    else skippedChunkFrames += 1;
     chunkManager.update(
       dt,
       simTime,
@@ -2266,7 +2307,10 @@ async function bootstrap(): Promise<void> {
       lighting.fog.color,
       lighting.fog.density,
       activePreset.lights.keyIsMoon,
+      allowChunkBuild,
     );
+    const chunkBuildMs = performance.now() - chunkStartMs;
+
     biomeFX.update(
       rawDt,
       simTime,
@@ -2327,12 +2371,36 @@ async function bootstrap(): Promise<void> {
     jeep.group.visible = inVehicle || camera.position.distanceToSquared(jeep.position) < 420 * 420;
 
     // 2. Frustum-cull planar lake reflection render pass
-    lake.renderReflection(renderer, scene, camera, [weather.rainMesh, weather.mistGroup, biomeFX.group, playerBody.group]);
+    const reflStartMs = performance.now();
+    lake.renderReflection(renderer, scene, camera, [
+      weather.rainMesh,
+      weather.mistGroup,
+      biomeFX.group,
+      playerBody.group,
+      chunkManager.oceanMesh,
+      groundCover.group,
+    ]);
+    const reflectionMs = performance.now() - reflStartMs;
 
     // 3. Main Linear HDR pass -> Selective UnrealBloomPass -> Contact AO + ACES + Film Grain -> sRGB
-    const frameStartMs = performance.now();
+    const renderStartMs = performance.now();
     postProcessing.render(scene, camera);
-    const frameMs = performance.now() - frameStartMs;
+    const renderMs = performance.now() - renderStartMs;
+    const frameMs = performance.now() - tickStartMs;
+    prevFrameMs = frameMs;
+
+    if (import.meta.env.DEV && (frameMs > 45 || lastHdrBakeMs > 0) && spikeLogCount < 40) {
+      const hMs = lastHdrBakeMs;
+      lastHdrBakeMs = 0;
+      if (frameMs > 45 || hMs > 25) {
+        spikeLogCount++;
+        console.log(
+          `[DEV][SPIKE] total=${frameMs.toFixed(1)}ms physics=${physicsMs.toFixed(1)} chunkBuild=${chunkBuildMs.toFixed(1)} reflection=${reflectionMs.toFixed(1)} render=${renderMs.toFixed(1)} hdrBake=${hMs.toFixed(1)}`,
+        );
+      }
+    } else if (lastHdrBakeMs > 0) {
+      lastHdrBakeMs = 0;
+    }
 
     camera.position.x = savedCamX;
     camera.position.y = savedCamY;
@@ -2390,6 +2458,14 @@ async function bootstrap(): Promise<void> {
     );
   };
 
+  // Pre-warm all key WebGL2 GLSL shader programs during Loading Screen so frame 1 enters cleanly!
+  loadingScreen.setProgress(0.97, 'Compiling shaders...');
+  try {
+    renderer.compile(scene, camera);
+  } catch {
+    // Graceful continue if driver defers compilation
+  }
+
   rafId = requestAnimationFrame((t) => {
     tick(t);
     loadingScreen.hide();
@@ -2398,6 +2474,7 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('beforeunload', () => {
     cancelAnimationFrame(rafId);
     if (radioTransmitTimer !== null) window.clearTimeout(radioTransmitTimer);
+    if (pendingHdriTimer !== null) window.clearTimeout(pendingHdriTimer);
     resize.dispose();
     input.dispose();
     loadingScreen.dispose();

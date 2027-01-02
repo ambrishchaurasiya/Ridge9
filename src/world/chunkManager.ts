@@ -15,6 +15,7 @@
 import * as THREE from 'three';
 import type { LoadedCC0Assets, ModelSlotName } from '../engine/assetLoader';
 import { createProceduralFlameMaterial } from '../shaders/flameShader';
+import { createGlobalOcean } from '../shaders/oceanShader';
 import {
   CHUNK_SIZE,
   OUTER_WORLD_HALF,
@@ -33,6 +34,7 @@ import type { SpatialColliderGrid } from './colliders';
 import { StaticGeoBatcher } from './geoBatch';
 import { lerp } from './noise';
 import { createChunkRng, onWorldSeedChange } from './seed';
+import type { SharedTreeAssets } from './trees';
 
 export interface ChunkStats {
   loadedChunks: number;
@@ -55,6 +57,7 @@ export interface ChunkManagerBundle {
     fogColor: THREE.Color,
     fogDensity: number,
     isNight: boolean,
+    allowBuild?: boolean,
   ) => void;
   setRingRadius: (rings: number) => void;
   rebuildForNewSeed: (colliderGrid: SpatialColliderGrid) => void;
@@ -78,7 +81,7 @@ interface LoadedChunk {
 }
 
 const CORE_HALF = 512; // Inner 4x4 chunks ([-512..512]) owned by Ridge 9 ValleyTerrain
-const CHUNK_SEGS = 24;
+const CHUNK_SEGS = 32; // 8m spacing — exact 2x multiple of core 4m mesh!
 
 function chunkKey(cx: number, cz: number): string {
   return `${cx},${cz}`;
@@ -88,50 +91,77 @@ function isCoreChunk(cx: number, cz: number): boolean {
   return cx >= -2 && cx <= 1 && cz >= -2 && cz <= 1;
 }
 
-function makePineTrunkGeo(): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(0.14, 0.34, 6.2, 6);
-  g.translate(0, 3.1, 0);
-  return g;
-}
-
-function makePineCrownGeo(): THREE.BufferGeometry {
-  // Stacked 3-tier tapered conifer silhouette (merged into 1 BufferGeometry for instancing)
-  const tiers: THREE.BufferGeometry[] = [];
-  const specs = [
-    { r: 2.35, h: 4.8, y: 4.6 },
-    { r: 1.85, h: 4.4, y: 7.4 },
-    { r: 1.15, h: 3.8, y: 10.0 },
-  ];
-  let totalVerts = 0;
-  for (const s of specs) {
-    const c = new THREE.ConeGeometry(s.r, s.h, 7);
-    c.translate(0, s.y, 0);
-    const nonIdx = c.toNonIndexed();
-    c.dispose();
-    tiers.push(nonIdx);
-    totalVerts += nonIdx.attributes.position.count;
-  }
-  const merged = new THREE.BufferGeometry();
+function makeGrassTuftGeo(): THREE.BufferGeometry {
+  // 3 tapered curved triangular blades angled around center (zero square billboard cards!)
+  const bladeSegs = 2;
+  const blades = 3;
+  const vertsPerBlade = bladeSegs * 2 * 3; // Actually 1 base quad (2 tris) + 1 pointed tip tri = 3 tris (9 verts)
+  void vertsPerBlade;
+  const trisPerBlade = 3;
+  const totalVerts = blades * trisPerBlade * 3;
   const pos = new Float32Array(totalVerts * 3);
   const norm = new Float32Array(totalVerts * 3);
-  let offset = 0;
-  for (const t of tiers) {
-    const tp = t.attributes.position.array as Float32Array;
-    const tn = t.attributes.normal.array as Float32Array;
-    pos.set(tp, offset);
-    norm.set(tn, offset);
-    offset += tp.length;
-    t.dispose();
+  const col = new Float32Array(totalVerts * 3);
+
+  let vi = 0;
+  const pushVert = (x: number, y: number, z: number, shade: number) => {
+    pos[vi] = x;
+    pos[vi + 1] = y;
+    pos[vi + 2] = z;
+    norm[vi] = 0;
+    norm[vi + 1] = 1;
+    norm[vi + 2] = 0;
+    col[vi] = shade;
+    col[vi + 1] = shade;
+    col[vi + 2] = shade;
+    vi += 3;
+  };
+
+  for (let b = 0; b < blades; b++) {
+    const ang = (b / blades) * Math.PI * 2 + 0.3;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    // Tangent along blade width (perpendicular to lean)
+    const tx = -sa;
+    const tz = ca;
+
+    const rOff = 0.08;
+    const bx = ca * rOff;
+    const bz = sa * rOff;
+
+    const w0 = 0.075;
+    const w1 = 0.042;
+    const h1 = 0.34;
+    const h2 = 0.72 + (b === 1 ? 0.14 : 0);
+    const lean1 = 0.09;
+    const lean2 = 0.25;
+
+    const p0L: [number, number, number] = [bx - tx * w0, 0.0, bz - tz * w0];
+    const p0R: [number, number, number] = [bx + tx * w0, 0.0, bz + tz * w0];
+    const p1L: [number, number, number] = [bx + ca * lean1 - tx * w1, h1, bz + sa * lean1 - tz * w1];
+    const p1R: [number, number, number] = [bx + ca * lean1 + tx * w1, h1, bz + sa * lean1 + tz * w1];
+    const p2T: [number, number, number] = [bx + ca * lean2, h2, bz + sa * lean2];
+
+    // Base quad (dark grounded root AO -> mid)
+    pushVert(p0L[0], p0L[1], p0L[2], 0.38);
+    pushVert(p0R[0], p0R[1], p0R[2], 0.38);
+    pushVert(p1R[0], p1R[1], p1R[2], 0.85);
+
+    pushVert(p0L[0], p0L[1], p0L[2], 0.38);
+    pushVert(p1R[0], p1R[1], p1R[2], 0.85);
+    pushVert(p1L[0], p1L[1], p1L[2], 0.85);
+
+    // Tapered tip triangle
+    pushVert(p1L[0], p1L[1], p1L[2], 0.85);
+    pushVert(p1R[0], p1R[1], p1R[2], 0.85);
+    pushVert(p2T[0], p2T[1], p2T[2], 1.08);
   }
+
+  const merged = new THREE.BufferGeometry();
   merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
   return merged;
-}
-
-function makeSwampSnagGeo(): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(0.09, 0.36, 7.6, 5);
-  g.translate(0, 3.8, 0);
-  return g;
 }
 
 function makeBoulderGeo(): THREE.BufferGeometry {
@@ -164,90 +194,6 @@ function sampleBoxMinY(cx: number, cz: number, hw: number, hd: number, rotY = 0)
     if (hy < minY) minY = hy;
   }
   return { centerY: cy, minY };
-}
-
-function createGlobalOceanMesh(): { mesh: THREE.Mesh; material: THREE.ShaderMaterial } {
-  const geo = new THREE.PlaneGeometry(OUTER_WORLD_HALF * 2.8, OUTER_WORLD_HALF * 2.8, 96, 96);
-  geo.rotateX(-Math.PI / 2);
-
-  const material = new THREE.ShaderMaterial({
-    name: 'Ridge9GlobalOcean',
-    transparent: true,
-    depthWrite: true,
-    uniforms: {
-      uTime: { value: 0 },
-      uSunDir: { value: new THREE.Vector3(-0.7, 0.25, -0.6).normalize() },
-      uFogColor: { value: new THREE.Color(0x9bb2c2) },
-      uFogDensity: { value: 0.0007 },
-      uIsNight: { value: 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      uniform float uTime;
-      varying vec3 vWorldPos;
-      varying float vWave;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        float w1 = sin(wp.x * 0.055 + uTime * 1.15) * cos(wp.z * 0.048 + uTime * 0.85);
-        float w2 = sin((wp.x * 0.11 - wp.z * 0.09) + uTime * 1.75) * 0.45;
-        float w = (w1 + w2) * 0.26;
-        wp.y += w;
-        vWorldPos = wp.xyz;
-        vWave = w;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uSunDir;
-      uniform vec3 uFogColor;
-      uniform float uFogDensity;
-      uniform float uIsNight;
-      varying vec3 vWorldPos;
-      varying float vWave;
-
-      void main() {
-        // Mask strictly outside the inner Ridge 9 core hub so CentralLake is never overlapped
-        float maxAxis = max(abs(vWorldPos.x), abs(vWorldPos.z));
-        if (maxAxis < 525.0) discard;
-
-        vec3 N = normalize(vec3(
-          -cos(vWorldPos.x * 0.08 + uTime * 1.4) * 0.14,
-          1.0,
-          -sin(vWorldPos.z * 0.075 + uTime * 1.2) * 0.14
-        ));
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        float ndotv = max(0.0, dot(N, V));
-        float fresnel = pow(1.0 - ndotv, 3.2);
-
-        vec3 deepCol = mix(vec3(0.04, 0.13, 0.21), vec3(0.015, 0.04, 0.08), uIsNight);
-        vec3 skyRefl = mix(uFogColor * 1.08, vec3(0.14, 0.22, 0.36), uIsNight * 0.65);
-        vec3 col = mix(deepCol, skyRefl, clamp(fresnel * 0.92 + 0.08, 0.0, 1.0));
-
-        vec3 H = normalize(normalize(uSunDir) + V);
-        float spec = pow(max(0.0, dot(N, H)), 96.0);
-        vec3 specCol = mix(vec3(1.0, 0.86, 0.66), vec3(0.75, 0.88, 1.0), uIsNight);
-        col += specCol * spec * mix(0.85, 0.45, uIsNight);
-
-        // Subtle crest foam glint
-        float foam = smoothstep(0.24, 0.36, vWave);
-        col = mix(col, mix(vec3(0.82, 0.89, 0.93), vec3(0.35, 0.44, 0.55), uIsNight), foam * 0.32);
-
-        float dist = length(cameraPosition - vWorldPos);
-        float fogAmt = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
-        col = mix(col, uFogColor, clamp(fogAmt, 0.0, 1.0));
-
-        float alpha = smoothstep(525.0, 560.0, maxAxis) * 0.94;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-  });
-
-  const mesh = new THREE.Mesh(geo, material);
-  mesh.name = 'GlobalProceduralOcean';
-  mesh.position.set(0, SEA_LEVEL, 0);
-  mesh.renderOrder = 1;
-  mesh.frustumCulled = false;
-  return { mesh, material };
 }
 
 interface ModelSubmeshTemplate {
@@ -302,49 +248,41 @@ function buildModelTemplateCache(
   return cache;
 }
 
-export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBundle {
+export function createChunkManager(
+  cc0Assets: LoadedCC0Assets,
+  sharedTrees: SharedTreeAssets,
+): ChunkManagerBundle {
   const group = new THREE.Group();
   group.name = 'ChunkStreamingWorld';
 
-  const { mesh: oceanMesh, material: oceanMat } = createGlobalOceanMesh();
+  const ocean = createGlobalOcean();
+  const { mesh: oceanMesh, material: oceanMat } = ocean;
   group.add(oceanMesh);
 
   // Shared geometry prototypes for ultra-cheap InstancedMesh batches per chunk
-  const trunkGeo = makePineTrunkGeo();
-  const crownGeo = makePineCrownGeo();
-  const snagGeo = makeSwampSnagGeo();
   const boulderGeo = makeBoulderGeo();
+  const grassTuftGeo = makeGrassTuftGeo();
+  const outerGrassMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.90,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
 
-  // Shared PBR materials upgraded with real 2K CC0 textures!
+  // Shared PBR materials upgraded with real scanned CC0 textures!
   const sidingTex = cc0Assets.textures.cabin_siding;
   const plankTex = cc0Assets.textures.wood_planks;
   const metalTex = cc0Assets.textures.corrugated_metal;
   const roofTex = cc0Assets.textures.roof_shingles ?? metalTex;
   const stoneTex = cc0Assets.textures.concrete_stone;
   const plasterTex = cc0Assets.textures.aged_plaster;
-  const barkTex = cc0Assets.textures.pine_bark;
-  const mossyBarkTex = cc0Assets.textures.mossy_bark ?? barkTex;
   const cliffTex = cc0Assets.textures.cliff_rock;
   const forestTex = cc0Assets.textures.forest_floor;
   const snowTex = cc0Assets.textures.snow_ground;
   const swampTex = cc0Assets.textures.swamp_mud;
   const desertTex = cc0Assets.textures.desert_sand;
 
-  const trunkMat = new THREE.MeshStandardMaterial({
-    color: 0x6b523d,
-    map: barkTex?.map ?? null,
-    normalMap: barkTex?.normalMap ?? null,
-    roughnessMap: barkTex?.roughnessMap ?? null,
-    roughness: 0.94,
-  });
-  const pineCrownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, flatShading: true });
-  const snagMat = new THREE.MeshStandardMaterial({
-    color: 0x524c42,
-    map: mossyBarkTex?.map ?? null,
-    normalMap: mossyBarkTex?.normalMap ?? null,
-    roughnessMap: mossyBarkTex?.roughnessMap ?? null,
-    roughness: 0.96,
-  });
   const boulderMat = new THREE.MeshStandardMaterial({
     color: 0x7b7a75,
     map: cliffTex?.map ?? null,
@@ -432,7 +370,7 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     `,
   });
 
-  // Shared 2K CC0 biome terrain material blended cleanly by vertex colors (real texture grain + biome color!)
+  // Rich outer-biome PBR terrain shader: real texture grain + slope rock + macro breakup + snowline + wet shore!
   const terrainBaseMap = forestTex?.map ?? snowTex?.map ?? desertTex?.map ?? null;
   const terrainNormalMap = cliffTex?.normalMap ?? swampTex?.normalMap ?? null;
   const terrainRoughMap = forestTex?.roughnessMap ?? null;
@@ -440,29 +378,97 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     vertexColors: true,
     map: terrainBaseMap,
     normalMap: terrainNormalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
+    normalScale: new THREE.Vector2(0.75, 0.75),
     roughnessMap: terrainRoughMap,
     roughness: 0.94,
     metalness: 0.02,
     color: 0xf4f2ee,
   });
-  // Boost tint separation so snow stays crisp white, desert ochre, swamp dark olive-teal!
-  if (terrainBaseMap) {
-    chunkTerrainMat.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace(
+  chunkTerrainMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        varying vec3 vChunkWPos;
+        varying vec3 vChunkWNorm;
+        `,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        /* glsl */ `
+        #include <worldpos_vertex>
+        vec4 r9Cw = modelMatrix * vec4(transformed, 1.0);
+        vChunkWPos = r9Cw.xyz;
+        vChunkWNorm = normalize(mat3(modelMatrix) * objectNormal);
+        `,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        varying vec3 vChunkWPos;
+        varying vec3 vChunkWNorm;
+        float r9Hash(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.345);
+          return fract(p.x * p.y);
+        }
+        float r9Noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(r9Hash(i), r9Hash(i + vec2(1.0, 0.0)), f.x),
+            mix(r9Hash(i + vec2(0.0, 1.0)), r9Hash(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        `,
+      )
+      .replace(
         '#include <map_fragment>',
         /* glsl */ `
         #ifdef USE_MAP
-          vec4 sampledDiffuseColor = texture2D( map, vMapUv );
-          // Soft luminance modulation keeps 2K real micro-detail WITHOUT muddying snow/desert/swamp colors!
-          float texLum = dot(sampledDiffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-          diffuseColor.rgb *= mix(0.76, 1.24, clamp(texLum * 1.45, 0.0, 1.0));
+          // World-space dual-scale sampling eliminates chunk-UV repetition across 4km!
+          vec4 sNear = texture2D( map, vChunkWPos.xz * 0.095 );
+          vec4 sFar  = texture2D( map, vChunkWPos.xz * 0.019 + vec2(0.37, 0.71) );
+          float texLum = dot(mix(sNear.rgb, sFar.rgb, 0.42), vec3(0.299, 0.587, 0.114));
+          diffuseColor.rgb *= mix(0.74, 1.24, clamp(texLum * 1.48, 0.0, 1.0));
         #endif
+
+        // Macro organic breakup so huge ridges & plains never look flat
+        float macro = r9Noise(vChunkWPos.xz * 0.012);
+        float micro = r9Noise(vChunkWPos.xz * 0.14);
+        diffuseColor.rgb *= mix(0.84, 1.14, macro * 0.65 + micro * 0.35);
+
+        // Layered warm alpine granite on steep slopes (matches core ValleyTerrain rock tone!)
+        float slope = 1.0 - clamp(vChunkWNorm.y, 0.0, 1.0);
+        float rockMask = smoothstep(0.20, 0.44, slope);
+        float strata = sin(vChunkWPos.y * 0.65 + macro * 5.0) * 0.5 + 0.5;
+        vec3 cliffCol = mix(vec3(0.24, 0.22, 0.20), vec3(0.36, 0.33, 0.29), strata * 0.6 + micro * 0.4);
+        diffuseColor.rgb = mix(diffuseColor.rgb, cliffCol, rockMask * 0.84);
+
+        // High-altitude frost/snowline dusting on gentler upper slopes
+        float snowLine = smoothstep(96.0, 138.0, vChunkWPos.y + (macro - 0.5) * 18.0) * (1.0 - smoothstep(0.34, 0.58, slope));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.76, 0.82, 0.88), snowLine * 0.78);
+
+        // Damp darkened shoreline & bog mud edge near SEA_LEVEL (0.0m)
+        float wetBand = 1.0 - smoothstep(-0.2, 2.2 + macro * 1.2, vChunkWPos.y);
+        diffuseColor.rgb *= mix(1.0, 0.62, wetBand * 0.75);
+        `,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        /* glsl */ `
+        #include <roughnessmap_fragment>
+        float r9Wet = 1.0 - smoothstep(-0.2, 2.2, vChunkWPos.y);
+        roughnessFactor = mix(roughnessFactor, 0.24, r9Wet * 0.82);
         `,
       );
-    };
-    chunkTerrainMat.customProgramCacheKey = () => 'ridge9-outer-chunk-2k-biome-v1';
-  }
+  };
+  chunkTerrainMat.customProgramCacheKey = () => 'ridge9-outer-chunk-m16-pbr-v2';
 
   let ringRadius = 3;
   const loaded = new Map<string, LoadedChunk>();
@@ -868,9 +874,10 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       const biome = getBiomeAt(wx, wz);
       biomeCache[i] = biome;
       getBiomeColorRGB(biome, wy, tmpNormal.y, rgbOut);
-      colors[i * 3] = rgbOut[0];
-      colors[i * 3 + 1] = rgbOut[1];
-      colors[i * 3 + 2] = rgbOut[2];
+      tmpColor.setRGB(rgbOut[0], rgbOut[1], rgbOut[2]).convertSRGBToLinear();
+      colors[i * 3] = tmpColor.r;
+      colors[i * 3 + 1] = tmpColor.g;
+      colors[i * 3 + 2] = tmpColor.b;
     }
     tGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     tGeo.computeVertexNormals();
@@ -882,7 +889,73 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     tMesh.castShadow = false;
     cGroup.add(tMesh);
 
-    // 2) Deterministic biome-matched InstancedMesh flora + boulders
+    // 1b) Watertight -18m downward vertical skirt walls along all 4 chunk borders (outward winding)
+    const halfC = CHUNK_SIZE * 0.5;
+    const skirtDepth = 18.0;
+    const skCount = CHUNK_SEGS * 4 * 6;
+    const skPos = new Float32Array(skCount * 3);
+    const skNorm = new Float32Array(skCount * 3);
+    const skCol = new Float32Array(skCount * 3);
+    let si = 0;
+    const pushSkirtSide = (x0: number, z0: number, x1: number, z1: number) => {
+      const ex = x1 - x0;
+      const ez = z1 - z0;
+      const len = Math.hypot(ex, ez) || 1;
+      const nx = ez / len;
+      const nz = -ex / len;
+      for (let s = 0; s < CHUNK_SEGS; s++) {
+        const t0 = s / CHUNK_SEGS;
+        const t1 = (s + 1) / CHUNK_SEGS;
+        const ax = lerp(x0, x1, t0);
+        const az = lerp(z0, z1, t0);
+        const bx = lerp(x0, x1, t1);
+        const bz = lerp(z0, z1, t1);
+        const ay = getWorldHeight(ax, az);
+        const by = getWorldHeight(bx, bz);
+        getBiomeColorRGB(getBiomeAt(ax, az), ay, 0.5, rgbOut);
+        tmpColor.setRGB(rgbOut[0] * 0.72, rgbOut[1] * 0.72, rgbOut[2] * 0.72).convertSRGBToLinear();
+        const r = tmpColor.r;
+        const g = tmpColor.g;
+        const b = tmpColor.b;
+        const verts: Array<[number, number, number]> = [
+          [ax, ay, az],
+          [bx, by, bz],
+          [ax, ay - skirtDepth, az],
+          [bx, by, bz],
+          [bx, by - skirtDepth, bz],
+          [ax, ay - skirtDepth, az],
+        ];
+        for (const [vx, vy, vz] of verts) {
+          skPos[si] = vx;
+          skPos[si + 1] = vy;
+          skPos[si + 2] = vz;
+          skNorm[si] = nx;
+          skNorm[si + 1] = 0;
+          skNorm[si + 2] = nz;
+          skCol[si] = r;
+          skCol[si + 1] = g;
+          skCol[si + 2] = b;
+          si += 3;
+        }
+      }
+    };
+    pushSkirtSide(minX, minZ, minX + CHUNK_SIZE, minZ); // North
+    pushSkirtSide(minX + CHUNK_SIZE, minZ, minX + CHUNK_SIZE, minZ + CHUNK_SIZE); // East
+    pushSkirtSide(minX + CHUNK_SIZE, minZ + CHUNK_SIZE, minX, minZ + CHUNK_SIZE); // South
+    pushSkirtSide(minX, minZ + CHUNK_SIZE, minX, minZ); // West
+    void halfC;
+
+    const skGeo = new THREE.BufferGeometry();
+    skGeo.setAttribute('position', new THREE.BufferAttribute(skPos, 3));
+    skGeo.setAttribute('normal', new THREE.BufferAttribute(skNorm, 3));
+    skGeo.setAttribute('color', new THREE.BufferAttribute(skCol, 3));
+    chunk.geometries.push(skGeo);
+    const skMesh = new THREE.Mesh(skGeo, chunkTerrainMat);
+    skMesh.receiveShadow = false;
+    skMesh.castShadow = false;
+    cGroup.add(skMesh);
+
+    // 2) Deterministic biome-matched InstancedMesh alpha-cut conifers + boulders + grass tufts
     const rng = createChunkRng(cx, cz, 101);
     const pois = getWorldPois();
     const isNearPoi = (wx: number, wz: number, pad = 12): boolean => {
@@ -892,11 +965,16 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       return false;
     };
 
-    const pineTransforms: Array<{ m: THREE.Matrix4; tintR: number; tintG: number; tintB: number; trunkR: number; wx: number; wz: number }> = [];
+    interface TreeRec { m: THREE.Matrix4; r: number; g: number; b: number; trunkR: number; wx: number; wz: number }
+    const spruceList: TreeRec[] = [];
+    const pineList: TreeRec[] = [];
+    const snowSpruceList: TreeRec[] = [];
+    const swampSpruceList: TreeRec[] = [];
     const snagTransforms: Array<{ m: THREE.Matrix4; wx: number; wz: number }> = [];
     const boulderTransforms: Array<{ m: THREE.Matrix4; wx: number; wz: number; r: number }> = [];
+    const grassTransforms: Array<{ m: THREE.Matrix4; r: number; g: number; b: number }> = [];
 
-    const maxTries = 62;
+    const maxTries = 68;
     for (let i = 0; i < maxTries; i++) {
       const wx = minX + rng() * CHUNK_SIZE;
       const wz = minZ + rng() * CHUNK_SIZE;
@@ -915,8 +993,7 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       const b = sampleBiomeFields(wx, wz);
       const biome = getBiomeAt(wx, wz);
 
-      if (rng() < 0.16 || biome === 'coast') {
-        // Rocky boulder clutter (safe on rocky beaches too!)
+      if (rng() < 0.14 || biome === 'coast') {
         const sc = 0.8 + rng() * 1.9;
         tmpPos.set(wx, wy - 0.35 * sc, wz);
         tmpEuler.set((rng() - 0.5) * 0.4, rng() * Math.PI * 2, (rng() - 0.5) * 0.4);
@@ -925,47 +1002,100 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
         tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
         boulderTransforms.push({ m: tmpMat4.clone(), wx, wz, r: sc * 0.85 });
       } else if (biome === 'swamp') {
-        const sc = 0.85 + rng() * 0.9;
-        tmpPos.set(wx, wy - 0.35, wz);
-        tmpEuler.set((rng() - 0.5) * 0.14, rng() * Math.PI * 2, (rng() - 0.5) * 0.14);
+        const sc = 0.78 + rng() * 0.72;
+        tmpPos.set(wx, wy - 0.45, wz);
+        tmpEuler.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
         tmpQuat.setFromEuler(tmpEuler);
-        tmpScale.set(sc, sc * (0.9 + rng() * 0.4), sc);
-        tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
-        snagTransforms.push({ m: tmpMat4.clone(), wx, wz });
-      } else if (biome === 'pine' || (biome === 'snow' && wy < 118 && b.erosion > 0.28)) {
-        const sc = 0.8 + rng() * 1.15;
-        tmpPos.set(wx, wy - 0.35, wz);
+        if (rng() < 0.58) {
+          tmpScale.set(sc, sc * (0.9 + rng() * 0.35), sc);
+          tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
+          snagTransforms.push({ m: tmpMat4.clone(), wx, wz });
+        } else {
+          tmpScale.set(sc * 0.88, sc * (0.85 + rng() * 0.35), sc * 0.88);
+          tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
+          swampSpruceList.push({
+            m: tmpMat4.clone(),
+            r: 0.56 + rng() * 0.14,
+            g: 0.66 + rng() * 0.14,
+            b: 0.52 + rng() * 0.12,
+            trunkR: 0.32 * sc,
+            wx,
+            wz,
+          });
+        }
+      } else if (biome === 'snow' && wy < 122 && b.erosion > 0.26) {
+        const sc = 0.78 + rng() * 0.92;
+        tmpPos.set(wx, wy - 0.42, wz);
         tmpEuler.set((rng() - 0.5) * 0.05, rng() * Math.PI * 2, (rng() - 0.5) * 0.05);
         tmpQuat.setFromEuler(tmpEuler);
-        tmpScale.set(sc, sc * (0.9 + rng() * 0.38), sc);
+        tmpScale.set(sc, sc * (0.88 + rng() * 0.38), sc);
         tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
-        const tintR = biome === 'snow' ? 0.30 + rng() * 0.12 : 0.12 + rng() * 0.08;
-        const tintG = biome === 'snow' ? 0.40 + rng() * 0.12 : 0.22 + rng() * 0.10;
-        const tintB = biome === 'snow' ? 0.44 + rng() * 0.12 : 0.11 + rng() * 0.05;
-        pineTransforms.push({ m: tmpMat4.clone(), tintR, tintG, tintB, trunkR: 0.36 * sc, wx, wz });
+        snowSpruceList.push({
+          m: tmpMat4.clone(),
+          r: 0.68 + rng() * 0.14,
+          g: 0.77 + rng() * 0.12,
+          b: 0.84 + rng() * 0.10,
+          trunkR: 0.32 * sc,
+          wx,
+          wz,
+        });
+      } else if (biome === 'pine') {
+        const sc = 0.78 + rng() * 0.95;
+        tmpPos.set(wx, wy - 0.42, wz);
+        tmpEuler.set((rng() - 0.5) * 0.05, rng() * Math.PI * 2, (rng() - 0.5) * 0.05);
+        tmpQuat.setFromEuler(tmpEuler);
+        tmpScale.set(sc, sc * (0.86 + rng() * 0.42), sc);
+        tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
+        const shade = 0.85 + rng() * 0.30;
+        // Match core trees.ts sRGB palette (0x526b48 .. 0x889958) before converting to linear!
+        const rec: TreeRec = {
+          m: tmpMat4.clone(),
+          r: Math.min(1, 0.42 * shade + rng() * 0.08),
+          g: Math.min(1, 0.53 * shade + rng() * 0.06),
+          b: Math.min(1, 0.33 * shade + rng() * 0.04),
+          trunkR: 0.32 * sc,
+          wx,
+          wz,
+        };
+        if (rng() < 0.56) spruceList.push(rec);
+        else pineList.push(rec);
       }
     }
 
-    if (pineTransforms.length > 0) {
-      const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, pineTransforms.length);
-      const crowns = new THREE.InstancedMesh(crownGeo, pineCrownMat, pineTransforms.length);
-      for (let i = 0; i < pineTransforms.length; i++) {
-        const t = pineTransforms[i];
+    const emitConiferBatch = (
+      list: TreeRec[],
+      trunkGeo: THREE.BufferGeometry,
+      folGeo: THREE.BufferGeometry,
+      folMat: THREE.Material,
+    ) => {
+      if (list.length === 0) return;
+      const trunks = new THREE.InstancedMesh(trunkGeo, sharedTrees.barkMat, list.length);
+      const fol = new THREE.InstancedMesh(folGeo, folMat, list.length);
+      trunks.receiveShadow = true;
+      fol.receiveShadow = true;
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i];
         trunks.setMatrixAt(i, t.m);
-        crowns.setMatrixAt(i, t.m);
-        tmpColor.setRGB(t.tintR, t.tintG, t.tintB);
-        crowns.setColorAt(i, tmpColor);
+        fol.setMatrixAt(i, t.m);
+        tmpColor.setRGB(t.r, t.g, t.b).convertSRGBToLinear();
+        fol.setColorAt(i, tmpColor);
         colliderGrid.addCircle(t.wx, t.wz, t.trunkR, id);
       }
       trunks.instanceMatrix.needsUpdate = true;
-      crowns.instanceMatrix.needsUpdate = true;
-      if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-      cGroup.add(trunks, crowns);
-      chunk.instancedMeshes.push(trunks, crowns);
-    }
+      fol.instanceMatrix.needsUpdate = true;
+      if (fol.instanceColor) fol.instanceColor.needsUpdate = true;
+      cGroup.add(trunks, fol);
+      chunk.instancedMeshes.push(trunks, fol);
+    };
+
+    emitConiferBatch(spruceList, sharedTrees.spruceTrunkGeo, sharedTrees.spruceFoliageGeo, sharedTrees.foliageMat);
+    emitConiferBatch(pineList, sharedTrees.pineTrunkGeo, sharedTrees.pineFoliageGeo, sharedTrees.foliageMat);
+    emitConiferBatch(snowSpruceList, sharedTrees.spruceTrunkGeo, sharedTrees.spruceFoliageGeo, sharedTrees.snowFoliageMat);
+    emitConiferBatch(swampSpruceList, sharedTrees.spruceTrunkGeo, sharedTrees.spruceFoliageGeo, sharedTrees.swampFoliageMat);
 
     if (snagTransforms.length > 0) {
-      const snags = new THREE.InstancedMesh(snagGeo, snagMat, snagTransforms.length);
+      const snags = new THREE.InstancedMesh(sharedTrees.snagGeo, sharedTrees.snagMat, snagTransforms.length);
+      snags.receiveShadow = true;
       for (let i = 0; i < snagTransforms.length; i++) {
         snags.setMatrixAt(i, snagTransforms[i].m);
         colliderGrid.addCircle(snagTransforms[i].wx, snagTransforms[i].wz, 0.35, id);
@@ -977,6 +1107,7 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
 
     if (boulderTransforms.length > 0) {
       const boulders = new THREE.InstancedMesh(boulderGeo, boulderMat, boulderTransforms.length);
+      boulders.receiveShadow = true;
       for (let i = 0; i < boulderTransforms.length; i++) {
         boulders.setMatrixAt(i, boulderTransforms[i].m);
         colliderGrid.addCircle(boulderTransforms[i].wx, boulderTransforms[i].wz, boulderTransforms[i].r, id);
@@ -984,6 +1115,46 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       boulders.instanceMatrix.needsUpdate = true;
       cGroup.add(boulders);
       chunk.instancedMeshes.push(boulders);
+    }
+
+    // 2b) Lightweight outer biome grass / sedge / coastal scrub tufts (1 draw call per chunk!)
+    for (let i = 0; i < 84; i++) {
+      const wx = minX + rng() * CHUNK_SIZE;
+      const wz = minZ + rng() * CHUNK_SIZE;
+      if (Math.abs(wx) <= CORE_HALF + 6 && Math.abs(wz) <= CORE_HALF + 6) continue;
+      const wy = getWorldHeight(wx, wz);
+      if (wy < SEA_LEVEL + 0.35) continue;
+      if (isNearPoi(wx, wz, 10)) continue;
+      if (queryPassCorridor(wx, wz).passFactor > 0.45) continue;
+      const biome = getBiomeAt(wx, wz);
+      if (biome === 'ocean' || biome === 'snow') continue;
+      getWorldNormal(wx, wz, tmpNormal);
+      if (tmpNormal.y < 0.72) continue;
+
+      const sc = biome === 'swamp' ? 1.2 + rng() * 0.9 : biome === 'desert' ? 0.75 + rng() * 0.65 : 0.85 + rng() * 0.95;
+      tmpPos.set(wx, wy - 0.08, wz);
+      tmpEuler.set(0, rng() * Math.PI * 2, 0);
+      tmpQuat.setFromEuler(tmpEuler);
+      tmpScale.set(sc * 1.15, sc * (biome === 'swamp' ? 1.45 : 0.95), sc * 1.15);
+      tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
+      const v = 0.82 + rng() * 0.34;
+      if (biome === 'desert') grassTransforms.push({ m: tmpMat4.clone(), r: 0.56 * v, g: 0.48 * v, b: 0.28 * v });
+      else if (biome === 'swamp') grassTransforms.push({ m: tmpMat4.clone(), r: 0.28 * v, g: 0.38 * v, b: 0.24 * v });
+      else if (biome === 'coast') grassTransforms.push({ m: tmpMat4.clone(), r: 0.42 * v, g: 0.46 * v, b: 0.28 * v });
+      else grassTransforms.push({ m: tmpMat4.clone(), r: 0.34 * v, g: 0.45 * v, b: 0.24 * v });
+    }
+    if (grassTransforms.length > 0) {
+      const grassInst = new THREE.InstancedMesh(grassTuftGeo, outerGrassMat, grassTransforms.length);
+      grassInst.receiveShadow = true;
+      for (let i = 0; i < grassTransforms.length; i++) {
+        grassInst.setMatrixAt(i, grassTransforms[i].m);
+        tmpColor.setRGB(grassTransforms[i].r, grassTransforms[i].g, grassTransforms[i].b).convertSRGBToLinear();
+        grassInst.setColorAt(i, tmpColor);
+      }
+      grassInst.instanceMatrix.needsUpdate = true;
+      if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+      cGroup.add(grassInst);
+      chunk.instancedMeshes.push(grassInst);
     }
 
     // 3) Desert scrub & swamp clutter instanced from shared CC0 glTF templates
@@ -1063,10 +1234,11 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     },
     rebuildForNewSeed(colliderGrid: SpatialColliderGrid) {
       clearAllChunks(colliderGrid);
+      ocean.refreshDepth();
     },
-    update(dt, elapsedTime, focusPos, colliderGrid, sunDir, fogColor, fogDensity, isNight) {
+    update(dt, elapsedTime, focusPos, colliderGrid, sunDir, fogColor, fogDensity, isNight, allowBuild = true) {
       void dt;
-      // Sync global ocean shader
+      // Sync global living ocean shader
       oceanMat.uniforms.uTime.value = elapsedTime;
       (oceanMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
       (oceanMat.uniforms.uFogColor.value as THREE.Color).copy(fogColor);
@@ -1110,7 +1282,6 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
           }
         }
 
-        // Also ensure at least nearest POI chunks build cleanly when exploring
         for (const key of Array.from(loaded.keys())) {
           if (!needed.has(key)) {
             unloadChunk(key, colliderGrid);
@@ -1120,8 +1291,8 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
         queue = newQueue;
       }
 
-      // STRICT FRAME BUDGET: build at most 1 chunk per frame!
-      if (queue.length > 0) {
+      // STRICT FRAME BUDGET: build at most 1 chunk per frame, skipping when prev frame > 22ms!
+      if (allowBuild && queue.length > 0) {
         const next = queue.shift()!;
         buildChunk(next.cx, next.cz, colliderGrid);
       }
@@ -1146,10 +1317,9 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     },
     dispose(colliderGrid?: SpatialColliderGrid) {
       clearAllChunks(colliderGrid);
-      trunkGeo.dispose();
-      crownGeo.dispose();
-      snagGeo.dispose();
       boulderGeo.dispose();
+      grassTuftGeo.dispose();
+      outerGrassMat.dispose();
       unitBoxGeo.dispose();
       unitPlaneGeo.dispose();
       unitCyl6Geo.dispose();
@@ -1159,9 +1329,6 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       unitSphereGeo.dispose();
       unitRockGeo.dispose();
       unitTentGeo.dispose();
-      trunkMat.dispose();
-      pineCrownMat.dispose();
-      snagMat.dispose();
       boulderMat.dispose();
       sidingMat.dispose();
       plankMat.dispose();
@@ -1173,8 +1340,7 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       warmGlowMat.dispose();
       beamMat.dispose();
       chunkTerrainMat.dispose();
-      oceanMesh.geometry.dispose();
-      oceanMat.dispose();
+      ocean.dispose();
     },
   };
 }

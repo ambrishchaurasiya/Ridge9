@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { InputState } from '../engine/input';
-import { OUTER_EXPLORE_LIMIT, getWorldHeight } from '../world/biomes';
+import { OUTER_EXPLORE_LIMIT, getWorldHeight, getWorldNormal } from '../world/biomes';
 import type { SpatialColliderGrid } from '../world/colliders';
 import { TOWER_DECK_Y, TOWER_GROUND_Y, TOWER_POS, WATER_LEVEL, getCompassCardinal, getSectorFromWorldXZ } from '../world/constants';
 import { LANDINGS, STAIR_GAP, STAIR_RAMPS, sampleTowerSurfaceY } from '../world/stairsLayout';
@@ -494,11 +494,48 @@ export class PlayerController {
       }
     }
 
-    // Keep player out of deep lake water
+    // Keep player out of deep lake/ocean water
     const terrainHere = getWorldHeight(this.posX, this.posZ);
     if (terrainHere < WATER_LEVEL - 0.15) {
       this.posX = prevX;
       this.posZ = prevZ;
+    } else {
+      // Prevent climbing or slipping into sheer near-vertical cliff faces (slope > ~52°),
+      // while allowing smooth downhill slide & full traversal of the 4 carved mountain passes.
+      const prevH = getWorldHeight(prevX, prevZ);
+      if (terrainHere > prevH + 0.02) {
+        const slopeN = getWorldNormal(this.posX, this.posZ);
+        if (slopeN.y < 0.62) {
+          // Project motion perpendicular to horizontal normal (slide along cliff wall)
+          const hLen = Math.hypot(slopeN.x, slopeN.z) || 1;
+          const nx = slopeN.x / hLen;
+          const nz = slopeN.z / hLen;
+          const dx = this.posX - prevX;
+          const dz = this.posZ - prevZ;
+          const into = dx * nx + dz * nz;
+          if (into < 0) {
+            const slideX = prevX + (dx - nx * into);
+            const slideZ = prevZ + (dz - nz * into);
+            const slideH = getWorldHeight(slideX, slideZ);
+            if (slideH <= prevH + 0.35 && getWorldNormal(slideX, slideZ).y >= 0.56) {
+              this.posX = slideX;
+              this.posZ = slideZ;
+            } else {
+              this.posX = prevX;
+              this.posZ = prevZ;
+            }
+          } else {
+            this.posX = prevX;
+            this.posZ = prevZ;
+          }
+          // Damp velocity component pushing uphill into the rock wall
+          const vInto = this.velX * nx + this.velZ * nz;
+          if (vInto < 0) {
+            this.velX -= nx * vInto;
+            this.velZ -= nz * vInto;
+          }
+        }
+      }
     }
 
     // Soft valley perimeter boundary

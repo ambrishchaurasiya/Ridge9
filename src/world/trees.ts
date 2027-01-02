@@ -15,10 +15,24 @@ import {
   queryTrailNetwork,
 } from './terrain';
 
+export interface SharedTreeAssets {
+  spruceTrunkGeo: THREE.BufferGeometry;
+  spruceFoliageGeo: THREE.BufferGeometry;
+  pineTrunkGeo: THREE.BufferGeometry;
+  pineFoliageGeo: THREE.BufferGeometry;
+  snagGeo: THREE.BufferGeometry;
+  barkMat: THREE.MeshStandardMaterial;
+  snagMat: THREE.MeshStandardMaterial;
+  foliageMat: THREE.MeshStandardMaterial;
+  snowFoliageMat: THREE.MeshStandardMaterial;
+  swampFoliageMat: THREE.MeshStandardMaterial;
+}
+
 export interface ForestBundle {
   group: THREE.Group;
   treeCount: number;
   clutterCount: number;
+  sharedAssets: SharedTreeAssets;
   applySss: (lightDir: THREE.Vector3, colorHex: number, strength: number) => void;
   updateWind: (elapsedTime: number, windStrength: number) => void;
   dispose: () => void;
@@ -419,6 +433,29 @@ export function createForestAndRocks(
   });
   attachFoliageSss(foliageMat, 'ridge9-foliage-sss-v1', 1.0, 0.42);
 
+  // Outer biome variants sharing the EXACT same pineFrondMap (zero extra VRAM!)
+  const snowFoliageMat = new THREE.MeshStandardMaterial({
+    color: 0xd9e8f2,
+    map: textures.pineFrondMap,
+    alphaTest: 0.45,
+    side: THREE.DoubleSide,
+    vertexColors: true,
+    roughness: 0.78,
+    metalness: 0.0,
+  });
+  attachFoliageSss(snowFoliageMat, 'ridge9-foliage-snow-sss-v1', 0.65, 0.36);
+
+  const swampFoliageMat = new THREE.MeshStandardMaterial({
+    color: 0x627358,
+    map: textures.pineFrondMap,
+    alphaTest: 0.45,
+    side: THREE.DoubleSide,
+    vertexColors: true,
+    roughness: 0.90,
+    metalness: 0.0,
+  });
+  attachFoliageSss(swampFoliageMat, 'ridge9-foliage-swamp-sss-v1', 0.55, 0.34);
+
   const dummy = new THREE.Object3D();
   const cDeep = new THREE.Color(0x526b48);
   const cMid = new THREE.Color(0x6c8856);
@@ -708,6 +745,18 @@ export function createForestAndRocks(
     group,
     treeCount: sprucePlacements.length + pinePlacements.length + snagPlacements.length,
     clutterCount: fernList.length + grassList.length,
+    sharedAssets: {
+      spruceTrunkGeo: spruce.trunkGeo,
+      spruceFoliageGeo: spruce.foliageGeo,
+      pineTrunkGeo: pine.trunkGeo,
+      pineFoliageGeo: pine.foliageGeo,
+      snagGeo,
+      barkMat,
+      snagMat,
+      foliageMat,
+      snowFoliageMat,
+      swampFoliageMat,
+    },
     applySss(lightDir: THREE.Vector3, colorHex: number, strength: number) {
       sssLightDir.value.copy(lightDir).normalize();
       sssColor.value.setHex(colorHex);
@@ -729,6 +778,8 @@ export function createForestAndRocks(
       barkMat.dispose();
       snagMat.dispose();
       foliageMat.dispose();
+      snowFoliageMat.dispose();
+      swampFoliageMat.dispose();
       rockMat.dispose();
       fernMat.dispose();
       grassMat.dispose();

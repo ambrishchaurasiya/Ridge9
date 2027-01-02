@@ -42,6 +42,7 @@ export interface AmbienceState {
   powerOnline: boolean;
   surgeActive: boolean;
   menuActive?: boolean;
+  surfAmount?: number; // 0..1 proximity to outer coast/ocean
   elapsedTime: number;
 }
 
@@ -62,6 +63,8 @@ export class SoundEngine {
   private rainOutdoorGain: GainNode | null = null;
   private rainIndoorGain: GainNode | null = null;
   private lakeGain: GainNode | null = null;
+  private surfGain: GainNode | null = null;
+  private surfFilter: BiquadFilterNode | null = null;
   private cricketGain: GainNode | null = null;
   private droneGain: GainNode | null = null;
   private droneOscA: OscillatorNode | null = null;
@@ -355,6 +358,23 @@ export class SoundEngine {
     lakeSrc.start();
     this.lakeGain = lakeGain;
 
+    // 4b. Rolling Coastal Ocean Surf Bed (swells up near outer coast/ocean biomes)
+    const surfSrc = this.ctx.createBufferSource();
+    surfSrc.buffer = this.brownBuffer;
+    surfSrc.loop = true;
+    const surfFilt = this.ctx.createBiquadFilter();
+    surfFilt.type = 'lowpass';
+    surfFilt.frequency.value = 420;
+    surfFilt.Q.value = 0.7;
+    const surfGain = this.ctx.createGain();
+    surfGain.gain.value = 0;
+    surfSrc.connect(surfFilt);
+    surfFilt.connect(surfGain);
+    surfGain.connect(this.ambienceGain);
+    surfSrc.start();
+    this.surfFilter = surfFilt;
+    this.surfGain = surfGain;
+
     // 5. Night Crickets Gain
     const cGain = this.ctx.createGain();
     cGain.gain.value = 0;
@@ -516,6 +536,13 @@ export class SoundEngine {
       ? 0.0
       : (0.022 + 0.012 * Math.sin(state.elapsedTime * 0.55)) * (state.insideCabin ? 0.45 : 1.0);
     this.lakeGain?.gain.setTargetAtTime(lapTarget, now, 0.35);
+
+    // Rolling coastal ocean surf swell when near outer coast/ocean biomes
+    const surfProx = Math.max(0, Math.min(1, state.surfAmount ?? 0));
+    const waveCycle = 0.5 + 0.5 * Math.sin(state.elapsedTime * 0.85 + Math.sin(state.elapsedTime * 0.27) * 1.1);
+    const surfVol = surfProx * (0.055 + waveCycle * 0.085) * (state.insideCabin ? 0.42 : 1.0);
+    this.surfGain?.gain.setTargetAtTime(surfVol, now, 0.28);
+    this.surfFilter?.frequency.setTargetAtTime(240 + waveCycle * 560, now, 0.28);
 
     const cricketTarget =
       state.isNight && !eerieSilence && state.rainIntensity < 0.25

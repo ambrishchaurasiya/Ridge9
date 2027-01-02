@@ -24,10 +24,12 @@ export interface PlayerBodyBundle {
  * True First-Person Ranger Body powered by MIT Microsoft Rocketbox (`ranger_fire.glb`)
  * and shared `Bip01` animations (`rocketbox-anims-male.glb`, 81/81 bone match!).
  *
- * - Scales `Bip01 Head` to ~0.001 so eyeballs/helmet never clip the first-person camera.
- * - Keeps full-body `castShadow = true` so your real human shadow hits catwalk, stairs & ground.
- * - Shifts slightly backward (~0.20m) so looking down reveals your torso, boots & legs cleanly.
- * - Crossfades seamlessly between idle_breathe, walk, sprint, crouch, and sit_chair_idle (jeep!).
+ * Milestone 16 Alignment Fix:
+ * - Rocketbox `idle_breathe` / `walk` clips stand in a diagonal contrapposto stance (~25-35° twist!).
+ * - Measures live horizontal shoulder axis (`Bip01 L Clavicle` -> `Bip01 R Clavicle`) every frame
+ *   and counter-rotates `group.rotation.y` so chest, belt, legs & boots face DEAD STRAIGHT AHEAD
+ *   along the camera forward vector with zero sideways twist!
+ * - Scales `Bip01 Head` and `Bip01 Neck` to 0.001 in FP mode so nothing clips when looking down (-85°).
  */
 export function createPlayerBody(assets: LoadedCC0Assets): PlayerBodyBundle {
   const group = new THREE.Group();
@@ -47,7 +49,6 @@ export function createPlayerBody(assets: LoadedCC0Assets): PlayerBodyBundle {
   }
 
   const model = cloneSkinned(avatarGltf.scene) as THREE.Group;
-  // Normalize Rocketbox avatar height to realistic ~1.78m standing ranger
   model.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(model);
   const size = new THREE.Vector3();
@@ -58,18 +59,23 @@ export function createPlayerBody(assets: LoadedCC0Assets): PlayerBodyBundle {
 
   let headBone: THREE.Object3D | null = null;
   let neckBone: THREE.Object3D | null = null;
+  let leftClav: THREE.Object3D | null = null;
+  let rightClav: THREE.Object3D | null = null;
+  let pelvisBone: THREE.Object3D | null = null;
   model.traverse((obj) => {
-    if (obj.name === 'Bip01 Head') headBone = obj;
-    if (obj.name === 'Bip01 Neck') neckBone = obj;
+    const key = obj.name.replace(/[\s_.-]/g, '').toLowerCase();
+    if (key === 'bip01head') headBone = obj;
+    if (key === 'bip01neck') neckBone = obj;
+    if (key === 'bip01lclavicle') leftClav = obj;
+    if (key === 'bip01rclavicle') rightClav = obj;
+    if (key === 'bip01pelvis') pelvisBone = obj;
     if (obj instanceof THREE.Mesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;
-      // Avoid premature frustum culling when standing right over the boots!
       obj.frustumCulled = false;
     }
   });
 
-  // Hide head/neck right away for clean first-person view
   const hideHead = () => {
     if (headBone) headBone.scale.set(0.001, 0.001, 0.001);
     if (neckBone) neckBone.scale.set(0.001, 0.001, 0.001);
@@ -113,6 +119,14 @@ export function createPlayerBody(assets: LoadedCC0Assets): PlayerBodyBundle {
     activeKey = target;
   };
 
+  // Scratch vectors (zero per-frame allocations)
+  const tmpL = new THREE.Vector3();
+  const tmpR = new THREE.Vector3();
+  const tmpPelvis = new THREE.Vector3();
+  const tmpInv = new THREE.Matrix4();
+  let smoothedTwistCorrection = 0;
+  let loggedBonesOnce = false;
+
   return {
     group,
     isLoaded: true,
@@ -121,32 +135,82 @@ export function createPlayerBody(assets: LoadedCC0Assets): PlayerBodyBundle {
 
       if (state === 'sit') {
         switchAction('sit', 1.0);
-        // Seat cleanly inside 4x4 cab or chase-view body
+        model.rotation.y = 0;
+        model.position.x = 0;
+        model.position.z = 0;
         group.position.set(footX, footY, footZ);
         group.rotation.y = yawRad;
-        // Restore head/neck only when viewing jeep in 3rd-person chase cam
         const sc = inVehicleCab ? 0.001 : 1;
         if (headBone) headBone.scale.set(sc, sc, sc);
         if (neckBone) neckBone.scale.set(sc, sc, sc);
-      } else {
-        if (state === 'walk') switchAction('walk', 1.05);
-        else if (state === 'sprint') switchAction('walk', 1.58);
-        else if (state === 'crouch') switchAction('idle', 0.85);
-        else switchAction('idle', 1.0);
-
-        // Shift body behind eye line (~0.36m back) so looking straight down shows chest, arms, boots & legs cleanly!
-        const backOffset = 0.36;
-        const bx = Math.sin(yawRad) * backOffset;
-        const bz = Math.cos(yawRad) * backOffset;
-        const crouchDrop = state === 'crouch' ? -0.34 : 0.0;
-        group.position.set(footX + bx, footY + crouchDrop, footZ + bz);
-        // Rocketbox faces +Z; camera yaw=0 looks North (-Z), so add PI
-        group.rotation.y = yawRad + Math.PI;
+        mixer.update(safeDt);
+        return;
       }
 
+      if (state === 'walk') switchAction('walk', 1.05);
+      else if (state === 'sprint') switchAction('walk', 1.58);
+      else if (state === 'crouch') switchAction('idle', 0.85);
+      else switchAction('idle', 1.0);
+
       mixer.update(safeDt);
-      if (state !== 'sit' || inVehicleCab) {
-        hideHead();
+      hideHead();
+
+      // Keep body cleanly behind eye line so looking down shows shoulders, chest, thighs & boots
+      const backOffset = state === 'crouch' ? 0.28 : 0.22;
+      const bx = Math.sin(yawRad) * backOffset;
+      const bz = Math.cos(yawRad) * backOffset;
+      const crouchDrop = state === 'crouch' ? -0.34 : 0.0;
+      group.position.set(footX + bx, footY + crouchDrop, footZ + bz);
+      // Rocketbox faces +Z; camera yaw=0 looks North (-Z), so add PI
+      group.rotation.y = yawRad + Math.PI;
+      group.updateMatrixWorld(true);
+
+      // Temporarily restore neck scale ONLY for the matrix read because Rocketbox parents
+      // clavicles under/near Neck — then hide head/neck cleanly before rendering!
+      if (headBone) headBone.scale.set(1, 1, 1);
+      if (neckBone) neckBone.scale.set(1, 1, 1);
+
+      // Measure shoulder twist inside model-neutral group space and counter-rotate dead straight ahead!
+      model.rotation.y = 0;
+      model.position.x = 0;
+      model.position.z = 0;
+      model.updateMatrixWorld(true);
+
+      if (leftClav && rightClav) {
+        tmpInv.copy(group.matrixWorld).invert();
+        leftClav.getWorldPosition(tmpL).applyMatrix4(tmpInv);
+        rightClav.getWorldPosition(tmpR).applyMatrix4(tmpInv);
+        // When Rocketbox faces +Z, LEFT shoulder is +X, RIGHT shoulder is -X.
+        // Vector (R -> L) should point along (+1, 0, 0).
+        const sx = tmpL.x - tmpR.x;
+        const sz = tmpL.z - tmpR.z;
+        if (Math.hypot(sx, sz) > 0.02) {
+          // Rocketbox Bip01 clavicles sit along local +Z at rest (~90° in group space).
+          // Measure dynamic twist delta relative to that rest axis so idle/walk leans cancel cleanly!
+          const rawTwist = Math.atan2(sz, sx);
+          let delta = rawTwist - Math.PI * 0.5;
+          while (delta > Math.PI) delta -= Math.PI * 2;
+          while (delta < -Math.PI) delta += Math.PI * 2;
+          if (Math.abs(delta) < 0.85) {
+            smoothedTwistCorrection = delta;
+          }
+          model.rotation.y = smoothedTwistCorrection;
+          model.updateMatrixWorld(true);
+        }
+      } else if (import.meta.env.DEV && !loggedBonesOnce) {
+        loggedBonesOnce = true;
+        console.log('[DEV][FPBODY] missing clavicles');
+      }
+
+      // Now hide head & neck cleanly so zero jaw/collar clips the camera!
+      hideHead();
+
+      // Re-center pelvis directly beneath camera axis so body never drifts left/right when pitching -85°!
+      if (pelvisBone) {
+        tmpInv.copy(group.matrixWorld).invert();
+        pelvisBone.getWorldPosition(tmpPelvis).applyMatrix4(tmpInv);
+        model.position.x = -tmpPelvis.x;
+        model.position.z = -tmpPelvis.z;
       }
     },
     setVisible(visible: boolean) {

@@ -84,8 +84,6 @@ export function createLake(
   const tmpFrustum = new THREE.Frustum();
   const tmpFrustumMatrix = new THREE.Matrix4();
   const tmpLakeSphere = new THREE.Sphere();
-  const clipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -WATER_LEVEL + 0.12);
-  const prevClipPlanes: THREE.Plane[] = [];
 
   return {
     mesh,
@@ -190,17 +188,15 @@ export function createLake(
 
       const prevRT = renderer.getRenderTarget();
       const prevShadowAuto = renderer.shadowMap.autoUpdate;
-      prevClipPlanes.length = 0;
-      for (const p of renderer.clippingPlanes) prevClipPlanes.push(p);
 
+      // Never toggle renderer.clippingPlanes dynamically — doing so forces Three.js to
+      // recompile EVERY scene shader with NUM_CLIPPING_PLANES=1 (7–16s stall on entry/turns!).
       renderer.shadowMap.autoUpdate = false;
-      renderer.clippingPlanes = [clipPlane];
       renderer.setRenderTarget(reflRT);
       renderer.clear(true, true, false);
       renderer.render(scene, reflCam);
 
       renderer.setRenderTarget(prevRT);
-      renderer.clippingPlanes = prevClipPlanes;
       renderer.shadowMap.autoUpdate = prevShadowAuto;
       mesh.visible = prevVis;
       if (hideDuringReflection) {

@@ -587,25 +587,86 @@ export function createTerrainMesh(
   textures: ProceduralTextureLibrary,
   forestFloor?: import('../engine/assetLoader').ScannedPbrSet,
   dirtTrail?: import('../engine/assetLoader').ScannedPbrSet,
+  heightFn: (x: number, z: number) => number = getTerrainHeight,
 ): TerrainBundle {
-  const segments = 260;
-  const geometry = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segments, segments);
+  const CORE_SPAN = 1024; // Exact ±512m matching outer 256m chunk grid!
+  const segments = 256; // 4.0m vertex spacing (aligns cleanly with outer 32/64-seg chunks)
+  const geometry = new THREE.PlaneGeometry(CORE_SPAN, CORE_SPAN, segments, segments);
   geometry.rotateX(-Math.PI / 2);
 
   const pos = geometry.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
-    let y = getTerrainHeight(x, z);
-    const maxAxis = Math.max(Math.abs(x), Math.abs(z));
-    if (maxAxis > 516) {
-      // Smoothly tuck outer apron under streamed 256m procedural chunks (zero z-fighting!)
-      const tuck = smoothstep(516, 548, maxAxis);
-      y -= tuck * 26.0;
-    }
-    pos.setY(i, y);
+    pos.setY(i, heightFn(x, z));
   }
   geometry.computeVertexNormals();
+
+  // Build watertight -18m downward vertical skirt along all 4 perimeter edges (outward winding)
+  const skirtDepth = 18.0;
+  const edgePts: Array<[number, number]> = [];
+  const half = CORE_SPAN * 0.5;
+  const pushEdge = (x0: number, z0: number, x1: number, z1: number) => {
+    for (let s = 0; s < segments; s++) {
+      const t0 = s / segments;
+      const t1 = (s + 1) / segments;
+      edgePts.push([lerp(x0, x1, t0), lerp(z0, z1, t0)]);
+      edgePts.push([lerp(x0, x1, t1), lerp(z0, z1, t1)]);
+    }
+  };
+  // Winding so cross(down, edgeDir) points outward
+  pushEdge(-half, -half, half, -half); // North (-Z)
+  pushEdge(half, -half, half, half); // East (+X)
+  pushEdge(half, half, -half, half); // South (+Z)
+  pushEdge(-half, half, -half, -half); // West (-X)
+
+  const quadCount = edgePts.length / 2;
+  const skirtPos = new Float32Array(quadCount * 6 * 3);
+  const skirtNorm = new Float32Array(quadCount * 6 * 3);
+  const skirtUv = new Float32Array(quadCount * 6 * 2);
+  let si = 0;
+  let ui = 0;
+  for (let q = 0; q < quadCount; q++) {
+    const [x0, z0] = edgePts[q * 2];
+    const [x1, z1] = edgePts[q * 2 + 1];
+    const y0 = heightFn(x0, z0);
+    const y1 = heightFn(x1, z1);
+    const yb0 = y0 - skirtDepth;
+    const yb1 = y1 - skirtDepth;
+
+    // Outward normal: perpendicular to horizontal edge pointing away from center
+    const ex = x1 - x0;
+    const ez = z1 - z0;
+    const len = Math.hypot(ex, ez) || 1;
+    const nx = ez / len;
+    const nz = -ex / len;
+
+    // Two outward-facing triangles matching normal (nx, 0, nz)
+    const verts: Array<[number, number, number]> = [
+      [x0, y0, z0],
+      [x1, y1, z1],
+      [x0, yb0, z0],
+      [x1, y1, z1],
+      [x1, yb1, z1],
+      [x0, yb0, z0],
+    ];
+    for (const [vx, vy, vz] of verts) {
+      skirtPos[si] = vx;
+      skirtPos[si + 1] = vy;
+      skirtPos[si + 2] = vz;
+      skirtNorm[si] = nx;
+      skirtNorm[si + 1] = 0;
+      skirtNorm[si + 2] = nz;
+      skirtUv[ui] = (vx / WORLD_SIZE) + 0.5;
+      skirtUv[ui + 1] = (vz / WORLD_SIZE) + 0.5;
+      si += 3;
+      ui += 2;
+    }
+  }
+  const skirtGeo = new THREE.BufferGeometry();
+  skirtGeo.setAttribute('position', new THREE.BufferAttribute(skirtPos, 3));
+  skirtGeo.setAttribute('normal', new THREE.BufferAttribute(skirtNorm, 3));
+  skirtGeo.setAttribute('uv', new THREE.BufferAttribute(skirtUv, 2));
 
   const splatMap = createTerrainSplatMap();
   const terrainMat = createTerrainPbrMaterial(
@@ -620,6 +681,12 @@ export function createTerrainMesh(
   mesh.name = 'ValleyTerrain';
   mesh.receiveShadow = true;
   mesh.castShadow = false;
+
+  const skirtMesh = new THREE.Mesh(skirtGeo, terrainMat.material);
+  skirtMesh.name = 'ValleyTerrainSkirt';
+  skirtMesh.receiveShadow = false;
+  skirtMesh.castShadow = false;
+  mesh.add(skirtMesh);
 
   // Keep WATER_LEVEL referenced for clarity
   void WATER_LEVEL;
@@ -641,6 +708,7 @@ export function createTerrainMesh(
     dispose() {
       splatMap.dispose();
       geometry.dispose();
+      skirtGeo.dispose();
       terrainMat.material.dispose();
     },
   };

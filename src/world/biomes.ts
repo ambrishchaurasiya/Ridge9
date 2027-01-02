@@ -255,40 +255,50 @@ function getUnflattenedOuterHeight(x: number, z: number): number {
   const wx = warp.x;
   const wz = warp.z;
 
-  // Base coastal / continental elevation curve
-  let h = SEA_LEVEL;
-  if (b.continentalness < 0.04) {
-    // Deep ocean -> shallow coastal shelf
-    const t = smoothstep(-0.65, 0.04, b.continentalness);
-    h = lerp(-18.0, -0.35, t);
-  } else if (b.continentalness < 0.145) {
-    // Rocky wet shoreline / beach rising cleanly above sea level
-    const t = smoothstep(0.04, 0.145, b.continentalness);
-    h = lerp(0.15, 7.8, t);
-  } else {
-    // Inland terrain shaped by biome + erosion
-    const inlandT = smoothstep(0.145, 0.85, b.continentalness);
-    const rolling = seededFbm2D(wx * 0.0024 + 4.1, wz * 0.0024 - 6.3, 4, 131);
-    const ridges = seededRidgedFbm2D(wx * 0.0015 - 2.3, wz * 0.0015 + 7.1, 4, 149);
+  // Smooth continuous coastal -> inland elevation (ZERO hard step cliffs!)
+  const seaToShore = smoothstep(-0.65, 0.04, b.continentalness);
+  const shoreToLand = smoothstep(0.03, 0.16, b.continentalness);
+  const inlandT = smoothstep(0.14, 0.85, b.continentalness);
 
-    const mountainMask = smoothstep(0.24, 0.72, b.continentalness) * (1.15 - b.erosion * 0.72);
-    const peakBoost = b.id === 'snow' ? 1.38 : b.id === 'swamp' ? 0.25 : b.id === 'desert' ? 0.72 : 0.92;
+  const rolling = seededFbm2D(wx * 0.0024 + 4.1, wz * 0.0024 - 6.3, 4, 131);
+  const ridges = seededRidgedFbm2D(wx * 0.0015 - 2.3, wz * 0.0015 + 7.1, 4, 149);
 
-    h = 7.8 + inlandT * 28.0 + rolling * 14.5 + mountainMask * (26.0 + ridges * 138.0 * peakBoost);
+  // Smooth biome weights (never hard if/else cliff walls!)
+  const swampW =
+    smoothstep(0.50, 0.66, b.humidity) *
+    smoothstep(0.28, 0.40, b.temperature) *
+    (1 - smoothstep(0.36, 0.56, b.continentalness));
+  const desertW =
+    smoothstep(0.50, 0.66, b.temperature) *
+    (1 - smoothstep(0.34, 0.52, b.humidity));
+  const snowW = smoothstep(0.36, 0.22, b.temperature);
 
-    if (b.id === 'swamp') {
-      // Flat soggy bog with shallow dark standing pools slightly near sea level
-      const bogPool = seededFbm2D(x * 0.011 + 8.3, z * 0.011 - 2.9, 3, 173);
-      h = lerp(h, 2.2 + bogPool * 2.4, 0.72);
-      if (bogPool < -0.28) h = Math.min(h, SEA_LEVEL - 0.35);
-    } else if (b.id === 'desert') {
-      // Terraced red-rock mesas & sandy flats
-      const terrace = Math.round(h / 18.0) * 18.0;
-      const mesaBlend = smoothstep(26.0, 56.0, h) * 0.36;
-      h = lerp(h, terrace, mesaBlend) + rolling * 3.5;
-    }
+  const mountainMask = smoothstep(0.24, 0.72, b.continentalness) * (1.15 - b.erosion * 0.72);
+  let peakBoost = 0.92;
+  peakBoost = lerp(peakBoost, 1.38, snowW);
+  peakBoost = lerp(peakBoost, 0.72, desertW);
+  peakBoost = lerp(peakBoost, 0.25, swampW);
+
+  const oceanH = lerp(-18.0, -0.1, seaToShore);
+  const shoreH = lerp(-0.1, 7.8, shoreToLand);
+  let landH = 7.8 + inlandT * 28.0 + rolling * 14.5 + mountainMask * (26.0 + ridges * 138.0 * peakBoost);
+
+  // Smoothly blend flat soggy swamp pools
+  if (swampW > 0.001) {
+    const bogPool = seededFbm2D(x * 0.011 + 8.3, z * 0.011 - 2.9, 3, 173);
+    const poolCut = smoothstep(-0.18, -0.42, bogPool);
+    const bogH = lerp(2.2 + bogPool * 2.4, SEA_LEVEL - 0.45, poolCut);
+    landH = lerp(landH, bogH, swampW * 0.78);
+  }
+  // Smoothly blend terraced desert mesas
+  if (desertW > 0.001) {
+    const terrace = Math.round(landH / 18.0) * 18.0;
+    const mesaBlend = smoothstep(26.0, 56.0, landH) * 0.36;
+    landH = lerp(landH, lerp(landH, terrace, mesaBlend) + rolling * 3.5, desertW);
   }
 
+  let h = lerp(oceanH, shoreH, smoothstep(0.0, 0.07, b.continentalness));
+  h = lerp(h, landH, smoothstep(0.11, 0.22, b.continentalness));
   return h;
 }
 
@@ -571,7 +581,7 @@ export function getBiomeColorRGB(biome: BiomeId, height: number, slopeY: number,
       break;
     }
     case 'swamp':
-      out[0] = 0.19; out[1] = 0.24; out[2] = 0.16;
+      out[0] = 0.32; out[1] = 0.39; out[2] = 0.28;
       break;
     case 'desert': {
       const redRock = smoothstep(26.0, 52.0, height);
@@ -583,8 +593,8 @@ export function getBiomeColorRGB(biome: BiomeId, height: number, slopeY: number,
     case 'coast':
       out[0] = 0.42; out[1] = 0.38; out[2] = 0.32;
       break;
-    default: // pine
-      out[0] = 0.16; out[1] = 0.23; out[2] = 0.13;
+    default: // pine (matched cleanly to core ValleyTerrain warm olive-moss floor!)
+      out[0] = 0.31; out[1] = 0.37; out[2] = 0.20;
       break;
   }
 }
