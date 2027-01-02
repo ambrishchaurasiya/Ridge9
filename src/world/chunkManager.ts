@@ -30,6 +30,7 @@ import {
   type WorldPoi,
 } from './biomes';
 import type { SpatialColliderGrid } from './colliders';
+import { StaticGeoBatcher } from './geoBatch';
 import { lerp } from './noise';
 import { createChunkRng, onWorldSeedChange } from './seed';
 
@@ -68,6 +69,7 @@ interface LoadedChunk {
   group: THREE.Group;
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
+  instancedMeshes: THREE.InstancedMesh[];
   sweepingBeams: THREE.Object3D[];
   flameMats: THREE.ShaderMaterial[];
   hasTown: boolean;
@@ -248,30 +250,56 @@ function createGlobalOceanMesh(): { mesh: THREE.Mesh; material: THREE.ShaderMate
   return { mesh, material };
 }
 
-/** Extracts first MeshStandardMaterial texture info from a CC0 glTF slot for instancing */
-function buildMiniGlbClone(assets: LoadedCC0Assets, slot: ModelSlotName, targetH: number): THREE.Group | null {
-  const gltf = assets.models[slot];
-  if (!gltf) return null;
-  const clone = gltf.scene.clone(true);
-  clone.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(clone);
+interface ModelSubmeshTemplate {
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  localMatrix: THREE.Matrix4;
+  normScale: number;
+  baseOffset: THREE.Vector3;
+}
+
+/**
+ * Extracts normalized submesh templates ONCE per CC0 glTF slot so outer chunks
+ * never clone full multi-mesh glTF trees or allocate duplicate geometries/materials.
+ */
+function buildModelTemplateCache(
+  assets: LoadedCC0Assets,
+): Map<ModelSlotName, ModelSubmeshTemplate[]> {
+  const cache = new Map<ModelSlotName, ModelSubmeshTemplate[]>();
+  const box = new THREE.Box3();
   const size = new THREE.Vector3();
   const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
-  const maxDim = Math.max(size.y, 0.001);
-  const scale = targetH / maxDim;
-  clone.scale.setScalar(scale);
-  clone.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
-  const wrapper = new THREE.Group();
-  wrapper.add(clone);
-  wrapper.traverse((o) => {
-    if (o instanceof THREE.Mesh) {
-      o.castShadow = false;
-      o.receiveShadow = true;
-    }
-  });
-  return wrapper;
+
+  for (const [slot, gltf] of Object.entries(assets.models) as Array<[ModelSlotName, typeof assets.models[ModelSlotName]]>) {
+    if (!gltf) continue;
+    gltf.scene.updateMatrixWorld(true);
+    box.setFromObject(gltf.scene);
+    box.getSize(size);
+    box.getCenter(center);
+    const normScale = 1.0 / Math.max(size.y, 0.001);
+    const baseOffset = new THREE.Vector3(-center.x * normScale, -box.min.y * normScale, -center.z * normScale);
+    const normMat = new THREE.Matrix4().compose(
+      baseOffset,
+      new THREE.Quaternion(),
+      new THREE.Vector3(normScale, normScale, normScale),
+    );
+    const rootInv = new THREE.Matrix4().copy(gltf.scene.matrixWorld).invert();
+    const parts: ModelSubmeshTemplate[] = [];
+    gltf.scene.traverse((o) => {
+      if (!(o instanceof THREE.Mesh) || Array.isArray(o.material)) return;
+      const local = new THREE.Matrix4().multiplyMatrices(rootInv, o.matrixWorld);
+      local.premultiply(normMat);
+      parts.push({
+        geometry: o.geometry,
+        material: o.material,
+        localMatrix: local,
+        normScale,
+        baseOffset,
+      });
+    });
+    if (parts.length > 0) cache.set(slot, parts);
+  }
+  return cache;
 }
 
 export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBundle {
@@ -453,6 +481,67 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
   const tmpColor = new THREE.Color();
   const rgbOut: [number, number, number] = [0, 0, 0];
 
+  // Shared CC0 model template cache (ZERO duplicate glTF cloning per chunk!)
+  const modelTemplates = buildModelTemplateCache(cc0Assets);
+  const propBatcher = new Map<ModelSlotName, THREE.Matrix4[]>();
+  const poiGeoBatcher = new StaticGeoBatcher();
+
+  // Shared primitive prototypes for StaticGeoBatcher (disposed once in chunkManager.dispose)
+  const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const unitPlaneGeo = new THREE.PlaneGeometry(1, 1);
+  const unitCyl6Geo = new THREE.CylinderGeometry(1, 1, 1, 6);
+  const unitCyl12Geo = new THREE.CylinderGeometry(1, 1, 1, 12);
+  const unitCone4Geo = new THREE.ConeGeometry(1, 1, 4);
+  unitCone4Geo.rotateY(Math.PI * 0.25);
+  const unitCone12Geo = new THREE.ConeGeometry(1, 1, 12);
+  const unitSphereGeo = new THREE.SphereGeometry(1, 8, 6);
+  const unitRockGeo = new THREE.DodecahedronGeometry(0.28, 0);
+  const unitTentGeo = new THREE.ConeGeometry(2.6, 2.3, 3);
+
+  const queuePropInstance = (
+    slot: ModelSlotName,
+    x: number,
+    y: number,
+    z: number,
+    height: number,
+    rotY: number,
+  ) => {
+    if (!modelTemplates.has(slot)) return;
+    tmpPos.set(x, y, z);
+    tmpEuler.set(0, rotY, 0);
+    tmpQuat.setFromEuler(tmpEuler);
+    tmpScale.set(height, height, height);
+    tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
+    let list = propBatcher.get(slot);
+    if (!list) {
+      list = [];
+      propBatcher.set(slot, list);
+    }
+    list.push(tmpMat4.clone());
+  };
+
+  const flushPropInstances = (chunk: LoadedChunk) => {
+    const instMat = new THREE.Matrix4();
+    for (const [slot, matrices] of propBatcher.entries()) {
+      const parts = modelTemplates.get(slot);
+      if (!parts || matrices.length === 0) continue;
+      for (const part of parts) {
+        const inst = new THREE.InstancedMesh(part.geometry, part.material, matrices.length);
+        inst.castShadow = false;
+        inst.receiveShadow = true;
+        for (let i = 0; i < matrices.length; i++) {
+          instMat.multiplyMatrices(matrices[i], part.localMatrix);
+          inst.setMatrixAt(i, instMat);
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        inst.computeBoundingSphere();
+        chunk.group.add(inst);
+        chunk.instancedMeshes.push(inst);
+      }
+    }
+    propBatcher.clear();
+  };
+
   function buildFrontierTown(
     poi: WorldPoi,
     chunk: LoadedChunk,
@@ -469,7 +558,7 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     const perpX = Math.cos(poi.rotY);
     const perpZ = -Math.sin(poi.rotY);
 
-    // 5-6 weathered gabled timber buildings flanking a wide dirt main street
+    // 5-6 weathered gabled timber buildings flanking a wide dirt main street (ALL merged!)
     const buildingSlots = [
       { along: -24, side: -14, w: 9.5, d: 7.4, h: 5.0 },
       { along: -6, side: -15, w: 10.5, d: 8.2, h: 5.6 },
@@ -482,80 +571,78 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     for (const b of buildingSlots) {
       const bx = poi.x + dirX * b.along + perpX * b.side;
       const bz = poi.z + dirZ * b.along + perpZ * b.side;
+      const lx = bx - poi.x;
+      const lz = bz - poi.z;
       const rotY = poi.rotY + (b.side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
       const fp = sampleBoxMinY(bx, bz, b.w * 0.5, b.d * 0.5, rotY);
-      if (fp.minY < SEA_LEVEL + 0.8) continue; // Strict zero underwater rule!
+      if (fp.minY < SEA_LEVEL + 0.8) continue;
 
-      // Foundation buried past minY - 0.9m
       const foundTop = fp.centerY + 0.45;
       const foundBot = fp.minY - 0.9;
       const foundH = Math.max(1.2, foundTop - foundBot);
-      const fGeo = new THREE.BoxGeometry(b.w + 0.4, foundH, b.d + 0.4);
-      chunk.geometries.push(fGeo);
-      const fMesh = new THREE.Mesh(fGeo, stoneMat);
-      fMesh.position.set(bx - poi.x, foundBot + foundH * 0.5, bz - poi.z);
-      fMesh.rotation.y = rotY;
-      fMesh.receiveShadow = true;
-      townGroup.add(fMesh);
+      poiGeoBatcher.addTRS(unitBoxGeo, stoneMat, lx, foundBot + foundH * 0.5, lz, 0, rotY, 0, b.w + 0.4, foundH, b.d + 0.4, { castShadow: false, receiveShadow: true });
+      poiGeoBatcher.addTRS(unitBoxGeo, sidingMat, lx, foundTop + b.h * 0.5, lz, 0, rotY, 0, b.w, b.h, b.d, { castShadow: false, receiveShadow: true });
 
-      // Main timber cabin box + world-space collider
-      const bodyGeo = new THREE.BoxGeometry(b.w, b.h, b.d);
-      chunk.geometries.push(bodyGeo);
-      const bMesh = new THREE.Mesh(bodyGeo, sidingMat);
-      bMesh.position.set(bx - poi.x, foundTop + b.h * 0.5, bz - poi.z);
-      bMesh.rotation.y = rotY;
-      bMesh.castShadow = false;
-      bMesh.receiveShadow = true;
-      townGroup.add(bMesh);
       const cc = Math.abs(Math.cos(rotY));
       const ss = Math.abs(Math.sin(rotY));
       const ex = (b.w * 0.5) * cc + (b.d * 0.5) * ss;
       const ez = (b.w * 0.5) * ss + (b.d * 0.5) * cc;
       colliderGrid.addBox(bx - ex, bx + ex, bz - ez, bz + ez, chunk.id);
 
-      // Overhanging pitched corrugated metal roof
-      const roofGeo = new THREE.ConeGeometry(Math.hypot(b.w, b.d) * 0.56, 2.5, 4);
-      roofGeo.rotateY(Math.PI * 0.25);
-      chunk.geometries.push(roofGeo);
-      const rMesh = new THREE.Mesh(roofGeo, roofMat);
-      rMesh.position.set(bx - poi.x, foundTop + b.h + 1.15, bz - poi.z);
-      rMesh.rotation.y = rotY;
-      rMesh.scale.set(b.w / Math.hypot(b.w, b.d) * 1.48, 1.0, b.d / Math.hypot(b.w, b.d) * 1.48);
-      townGroup.add(rMesh);
+      const hyp = Math.hypot(b.w, b.d);
+      poiGeoBatcher.addTRS(
+        unitCone4Geo,
+        roofMat,
+        lx,
+        foundTop + b.h + 1.15,
+        lz,
+        0,
+        rotY,
+        0,
+        0.56 * b.w * 1.48,
+        2.5,
+        0.56 * b.d * 1.48,
+        { castShadow: false, receiveShadow: true },
+      );
+      void hyp;
 
-      // Wooden front porch awning & broken dark windows
-      const awningGeo = new THREE.BoxGeometry(b.w * 0.85, 0.16, 2.2);
-      chunk.geometries.push(awningGeo);
-      const porchX = bx - poi.x + Math.sin(rotY) * (b.d * 0.5 + 1.0);
-      const porchZ = bz - poi.z + Math.cos(rotY) * (b.d * 0.5 + 1.0);
-      const awn = new THREE.Mesh(awningGeo, plankMat);
-      awn.position.set(porchX, foundTop + 2.8, porchZ);
-      awn.rotation.y = rotY;
-      townGroup.add(awn);
+      const porchX = lx + Math.sin(rotY) * (b.d * 0.5 + 1.0);
+      const porchZ = lz + Math.cos(rotY) * (b.d * 0.5 + 1.0);
+      poiGeoBatcher.addTRS(unitBoxGeo, plankMat, porchX, foundTop + 2.8, porchZ, 0, rotY, 0, b.w * 0.85, 0.16, 2.2, { castShadow: false, receiveShadow: true });
 
-      const winGeo = new THREE.PlaneGeometry(1.15, 1.35);
-      chunk.geometries.push(winGeo);
       const isLit = rng() > 0.72;
       for (const wxOff of [-2.2, 2.2]) {
-        const wm = new THREE.Mesh(winGeo, isLit && wxOff > 0 ? warmGlowMat : darkWindowMat);
-        wm.position.set(
-          bx - poi.x + Math.sin(rotY) * (b.d * 0.5 + 0.04) + Math.cos(rotY) * wxOff,
+        poiGeoBatcher.addTRS(
+          unitPlaneGeo,
+          isLit && wxOff > 0 ? warmGlowMat : darkWindowMat,
+          lx + Math.sin(rotY) * (b.d * 0.5 + 0.04) + Math.cos(rotY) * wxOff,
           foundTop + 1.9,
-          bz - poi.z + Math.cos(rotY) * (b.d * 0.5 + 0.04) - Math.sin(rotY) * wxOff,
+          lz + Math.cos(rotY) * (b.d * 0.5 + 0.04) - Math.sin(rotY) * wxOff,
+          0,
+          rotY,
+          0,
+          1.15,
+          1.35,
+          1,
+          { castShadow: false, receiveShadow: false },
         );
-        wm.rotation.y = rotY;
-        townGroup.add(wm);
       }
 
-      // Porch lantern on select buildings
       if (isLit) {
-        const lx = bx - poi.x + Math.sin(rotY) * (b.d * 0.5 + 1.8);
-        const lz = bz - poi.z + Math.cos(rotY) * (b.d * 0.5 + 1.8);
-        const lGeo = new THREE.SphereGeometry(0.16, 8, 6);
-        chunk.geometries.push(lGeo);
-        const bulb = new THREE.Mesh(lGeo, warmGlowMat);
-        bulb.position.set(lx, foundTop + 2.45, lz);
-        townGroup.add(bulb);
+        poiGeoBatcher.addTRS(
+          unitSphereGeo,
+          warmGlowMat,
+          lx + Math.sin(rotY) * (b.d * 0.5 + 1.8),
+          foundTop + 2.45,
+          lz + Math.cos(rotY) * (b.d * 0.5 + 1.8),
+          0,
+          0,
+          0,
+          0.16,
+          0.16,
+          0.16,
+          { castShadow: false, receiveShadow: false },
+        );
       }
     }
 
@@ -565,40 +652,42 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     const wtBase = sampleBoxMinY(wtx, wtz, 3.2, 3.2);
     if (wtBase.minY >= SEA_LEVEL + 0.8) {
       const legH = 10.5 + (wtBase.centerY - wtBase.minY);
-      const legGeo = new THREE.CylinderGeometry(0.24, 0.28, legH, 6);
-      chunk.geometries.push(legGeo);
-      for (const [lx, lz] of [[-2.0, -2.0], [2.0, -2.0], [-2.0, 2.0], [2.0, 2.0]]) {
-        const leg = new THREE.Mesh(legGeo, plankMat);
-        leg.position.set(wtx - poi.x + lx, wtBase.minY - 0.6 + legH * 0.5, wtz - poi.z + lz);
-        townGroup.add(leg);
+      for (const [lxOff, lzOff] of [[-2.0, -2.0], [2.0, -2.0], [-2.0, 2.0], [2.0, 2.0]]) {
+        poiGeoBatcher.addTRS(unitCyl6Geo, plankMat, wtx - poi.x + lxOff, wtBase.minY - 0.6 + legH * 0.5, wtz - poi.z + lzOff, 0, 0, 0, 0.26, legH, 0.26, { castShadow: false, receiveShadow: true });
       }
-      const tankGeo = new THREE.CylinderGeometry(2.8, 2.8, 4.8, 12);
-      const capGeo = new THREE.ConeGeometry(3.2, 1.8, 12);
-      chunk.geometries.push(tankGeo, capGeo);
-      const tank = new THREE.Mesh(tankGeo, sidingMat);
-      tank.position.set(wtx - poi.x, wtBase.centerY + 11.4, wtz - poi.z);
-      const cap = new THREE.Mesh(capGeo, roofMat);
-      cap.position.set(wtx - poi.x, wtBase.centerY + 14.6, wtz - poi.z);
-      townGroup.add(tank, cap);
+      poiGeoBatcher.addTRS(unitCyl12Geo, sidingMat, wtx - poi.x, wtBase.centerY + 11.4, wtz - poi.z, 0, 0, 0, 2.8, 4.8, 2.8, { castShadow: false, receiveShadow: true });
+      poiGeoBatcher.addTRS(unitCone12Geo, roofMat, wtx - poi.x, wtBase.centerY + 14.6, wtz - poi.z, 0, 0, 0, 3.2, 1.8, 3.2, { castShadow: false, receiveShadow: true });
       colliderGrid.addCircle(wtx, wtz, 2.8, chunk.id);
     }
 
-    // Street clutter using real CC0 glTF props
+    // Split-rail wooden fences merged directly into plankMat bucket!
+    for (const side of [-1, 1]) {
+      for (let i = -2; i <= 2; i++) {
+        const fx = poi.x + dirX * (i * 4.0) + perpX * (side * 8.6);
+        const fz = poi.z + dirZ * (i * 4.0) + perpZ * (side * 8.6);
+        const fy = getWorldHeight(fx, fz);
+        if (fy < SEA_LEVEL + 0.8) continue;
+        poiGeoBatcher.addTRS(unitBoxGeo, plankMat, fx - poi.x, fy + 0.55, fz - poi.z, 0, 0, 0, 0.18, 1.4, 0.18, { castShadow: false, receiveShadow: true });
+        if (i < 2) {
+          poiGeoBatcher.addTRS(unitBoxGeo, plankMat, fx - poi.x + dirX * 2.0, fy + 0.85, fz - poi.z + dirZ * 2.0, 0, Math.PI * 0.5 - poi.rotY, 0, 3.8, 0.12, 0.10, { castShadow: false, receiveShadow: true });
+        }
+      }
+    }
+
+    poiGeoBatcher.flushInto(townGroup, chunk.geometries);
+
+    // Street clutter instanced from shared CC0 glTF templates (zero duplicate cloning!)
     const townPropSlots: ModelSlotName[] = [
       'wooden_crate', 'barrel', 'wooden_crate_b', 'barrel_b',
       'painted_bench', 'picnic_table', 'barrel_stove',
       'wooden_table', 'wooden_chair', 'wooden_bookshelf', 'ammo_box',
     ];
     for (const side of [-1, 1]) {
-      const lamp = buildMiniGlbClone(cc0Assets, 'street_lamp', 3.9);
-      if (lamp) {
-        const lx = poi.x + dirX * (side * 8) + perpX * (side * 6.8);
-        const lz = poi.z + dirZ * (side * 8) + perpZ * (side * 6.8);
-        const ly = getWorldHeight(lx, lz);
-        if (ly >= SEA_LEVEL + 0.8) {
-          lamp.position.set(lx - poi.x, ly - 0.05, lz - poi.z);
-          townGroup.add(lamp);
-        }
+      const lx = poi.x + dirX * (side * 8) + perpX * (side * 6.8);
+      const lz = poi.z + dirZ * (side * 8) + perpZ * (side * 6.8);
+      const ly = getWorldHeight(lx, lz);
+      if (ly >= SEA_LEVEL + 0.8) {
+        queuePropInstance('street_lamp', lx, ly - 0.05, lz, 3.9, poi.rotY);
       }
     }
     for (let i = 0; i < 10; i++) {
@@ -610,35 +699,8 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       if (py < SEA_LEVEL + 0.8) continue;
       const slot = townPropSlots[Math.floor(rng() * townPropSlots.length)];
       const h = slot === 'picnic_table' ? 0.85 : slot === 'wooden_bookshelf' ? 1.85 : slot === 'painted_bench' ? 0.88 : slot === 'barrel_stove' ? 1.05 : slot === 'ammo_box' ? 0.34 : 0.92;
-      const prop = buildMiniGlbClone(cc0Assets, slot, h);
-      if (prop) {
-        prop.position.set(px - poi.x, py - 0.04, pz - poi.z);
-        prop.rotation.y = rng() * Math.PI * 2;
-        townGroup.add(prop);
-        colliderGrid.addCircle(px, pz, 0.55, chunk.id);
-      }
-    }
-
-    // Split-rail wooden fences along town entry
-    const postGeo = new THREE.BoxGeometry(0.18, 1.4, 0.18);
-    const railGeo = new THREE.BoxGeometry(3.8, 0.12, 0.10);
-    chunk.geometries.push(postGeo, railGeo);
-    for (const side of [-1, 1]) {
-      for (let i = -2; i <= 2; i++) {
-        const fx = poi.x + dirX * (i * 4.0) + perpX * (side * 8.6);
-        const fz = poi.z + dirZ * (i * 4.0) + perpZ * (side * 8.6);
-        const fy = getWorldHeight(fx, fz);
-        if (fy < SEA_LEVEL + 0.8) continue;
-        const post = new THREE.Mesh(postGeo, plankMat);
-        post.position.set(fx - poi.x, fy + 0.55, fz - poi.z);
-        townGroup.add(post);
-        if (i < 2) {
-          const rail = new THREE.Mesh(railGeo, plankMat);
-          rail.position.set(fx - poi.x + dirX * 2.0, fy + 0.85, fz - poi.z + dirZ * 2.0);
-          rail.rotation.y = Math.PI * 0.5 - poi.rotY;
-          townGroup.add(rail);
-        }
-      }
+      queuePropInstance(slot, px, py - 0.04, pz, h, rng() * Math.PI * 2);
+      colliderGrid.addCircle(px, pz, 0.55, chunk.id);
     }
 
     chunk.hasTown = true;
@@ -660,43 +722,30 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     const baseH = Math.max(2.6, baseTop - baseBot);
 
     const plinthGeo = new THREE.CylinderGeometry(5.6, 6.4, baseH, 12);
-    chunk.geometries.push(plinthGeo);
-    const plinth = new THREE.Mesh(plinthGeo, stoneMat);
-    plinth.position.set(0, baseBot + baseH * 0.5, 0);
-    plinth.receiveShadow = true;
-    lhGroup.add(plinth);
+    poiGeoBatcher.addTRS(plinthGeo, stoneMat, 0, baseBot + baseH * 0.5, 0, 0, 0, 0, 1, 1, 1, { castShadow: false, receiveShadow: true });
+    plinthGeo.dispose();
     colliderGrid.addCircle(poi.x, poi.z, 4.4, chunk.id);
 
-    // Tall banded lighthouse tower (white/red weathered masonry)
     const bands = 4;
     const bandH = 6.0;
     for (let i = 0; i < bands; i++) {
       const rBot = lerp(3.4, 2.05, i / bands);
       const rTop = lerp(3.4, 2.05, (i + 1) / bands);
       const bg = new THREE.CylinderGeometry(rTop, rBot, bandH, 14);
-      chunk.geometries.push(bg);
-      const bm = new THREE.Mesh(bg, i % 2 === 0 ? lhStripeWhiteMat : lhStripeRedMat);
-      bm.position.set(0, baseTop + bandH * 0.5 + i * bandH, 0);
-      bm.castShadow = true;
-      bm.receiveShadow = true;
-      lhGroup.add(bm);
+      poiGeoBatcher.addTRS(bg, i % 2 === 0 ? lhStripeWhiteMat : lhStripeRedMat, 0, baseTop + bandH * 0.5 + i * bandH, 0, 0, 0, 0, 1, 1, 1, { castShadow: true, receiveShadow: true });
+      bg.dispose();
     }
 
     const lanternY = baseTop + bands * bandH;
-    // Observation gallery catwalk + lantern dome
     const deckGeo = new THREE.CylinderGeometry(2.9, 2.5, 0.45, 16);
     const domeGeo = new THREE.SphereGeometry(2.0, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.5);
-    const lensGeo = new THREE.CylinderGeometry(1.15, 1.15, 2.2, 12);
-    chunk.geometries.push(deckGeo, domeGeo, lensGeo);
-    const deck = new THREE.Mesh(deckGeo, roofMat);
-    deck.position.set(0, lanternY + 0.2, 0);
-    const lens = new THREE.Mesh(lensGeo, warmGlowMat);
-    lens.position.set(0, lanternY + 1.5, 0);
-    const dome = new THREE.Mesh(domeGeo, roofMat);
-    dome.position.set(0, lanternY + 2.6, 0);
-    lhGroup.add(deck, lens, dome);
+    poiGeoBatcher.addTRS(deckGeo, roofMat, 0, lanternY + 0.2, 0, 0, 0, 0, 1, 1, 1, { castShadow: false, receiveShadow: true });
+    poiGeoBatcher.addTRS(domeGeo, roofMat, 0, lanternY + 2.6, 0, 0, 0, 0, 1, 1, 1, { castShadow: false, receiveShadow: true });
+    poiGeoBatcher.addTRS(unitCyl12Geo, warmGlowMat, 0, lanternY + 1.5, 0, 0, 0, 0, 1.15, 2.2, 1.15, { castShadow: false, receiveShadow: false });
+    deckGeo.dispose();
+    domeGeo.dispose();
 
-    // Sweeping HDR volumetric beacon beam!
+    // Sweeping HDR volumetric beacon beam (kept separate for rotation animation!)
     const beamPivot = new THREE.Group();
     beamPivot.position.set(0, lanternY + 1.5, 0);
     const coneGeo = new THREE.ConeGeometry(16, 130, 16, 1, true);
@@ -710,35 +759,21 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     lhGroup.add(beamPivot);
     chunk.sweepingBeams.push(beamPivot);
 
-    // Keeper's cottage adjacent on dry side
+    // Keeper's cottage batched cleanly
     const kx = -(poi.seaDirX ?? 1) * 10.5;
     const kz = -(poi.seaDirZ ?? 0) * 10.5;
     const kfp = sampleBoxMinY(poi.x + kx, poi.z + kz, 3.6, 2.8);
     if (kfp.minY >= SEA_LEVEL + 0.8) {
       const kTop = kfp.centerY + 0.3;
       const kH = Math.max(1.2, kTop - (kfp.minY - 0.9));
-      const kfGeo = new THREE.BoxGeometry(7.2, kH, 5.6);
-      const kbGeo = new THREE.BoxGeometry(6.8, 3.4, 5.2);
-      const krGeo = new THREE.ConeGeometry(4.8, 2.1, 4);
-      krGeo.rotateY(Math.PI * 0.25);
-      chunk.geometries.push(kfGeo, kbGeo, krGeo);
-      const kf = new THREE.Mesh(kfGeo, stoneMat);
-      kf.position.set(kx, kfp.minY - 0.9 + kH * 0.5, kz);
-      const kb = new THREE.Mesh(kbGeo, sidingMat);
-      kb.position.set(kx, kTop + 1.7, kz);
-      const kr = new THREE.Mesh(krGeo, roofMat);
-      kr.position.set(kx, kTop + 4.35, kz);
-      kr.scale.set(1.18, 1.0, 0.92);
-      lhGroup.add(kf, kb, kr);
+      poiGeoBatcher.addTRS(unitBoxGeo, stoneMat, kx, kfp.minY - 0.9 + kH * 0.5, kz, 0, 0, 0, 7.2, kH, 5.6, { castShadow: false, receiveShadow: true });
+      poiGeoBatcher.addTRS(unitBoxGeo, sidingMat, kx, kTop + 1.7, kz, 0, 0, 0, 6.8, 3.4, 5.2, { castShadow: false, receiveShadow: true });
+      poiGeoBatcher.addTRS(unitCone4Geo, roofMat, kx, kTop + 4.35, kz, 0, 0, 0, 4.8 * 1.18, 2.1, 4.8 * 0.92, { castShadow: false, receiveShadow: true });
       colliderGrid.addBox(poi.x + kx - 3.6, poi.x + kx + 3.6, poi.z + kz - 2.8, poi.z + kz + 2.8, chunk.id);
     }
 
-    // CC0 coastal props
-    const b1 = buildMiniGlbClone(cc0Assets, 'barrel', 0.95);
-    if (b1) {
-      b1.position.set(5.4, baseTop - 0.05, 1.2);
-      lhGroup.add(b1);
-    }
+    poiGeoBatcher.flushInto(lhGroup, chunk.geometries);
+    queuePropInstance('barrel', poi.x + 5.4, baseTop - 0.05, poi.z + 1.2, 0.95, 0.3);
     chunk.hasLighthouse = true;
   }
 
@@ -754,15 +789,15 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     campGroup.position.set(poi.x, 0, poi.z);
     chunk.group.add(campGroup);
 
-    // Stone campfire ring + realistic procedural flame!
-    const rockGeo = new THREE.DodecahedronGeometry(0.28, 0);
-    chunk.geometries.push(rockGeo);
+    // Batch 8 campfire stones + lean-to tent into 2 draw calls
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
-      const r = new THREE.Mesh(rockGeo, stoneMat);
-      r.position.set(Math.cos(a) * 0.85, gy + 0.12, Math.sin(a) * 0.85);
-      campGroup.add(r);
+      poiGeoBatcher.addTRS(unitRockGeo, stoneMat, Math.cos(a) * 0.85, gy + 0.12, Math.sin(a) * 0.85, 0, a, 0, 1, 1, 1, { castShadow: false, receiveShadow: true });
     }
+    poiGeoBatcher.addTRS(unitTentGeo, roofMat, -4.2, gy + 1.1, -1.6, 0, poi.rotY, 0, 1.3, 1.0, 1.6, { castShadow: false, receiveShadow: true });
+    poiGeoBatcher.flushInto(campGroup, chunk.geometries);
+    colliderGrid.addCircle(poi.x - 4.2, poi.z - 1.6, 2.1, chunk.id);
+
     const flameGeo = new THREE.ConeGeometry(0.28, 0.95, 8, 1, true);
     chunk.geometries.push(flameGeo);
     const flameMat = createProceduralFlameMaterial();
@@ -772,22 +807,10 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     flame.position.set(0, gy + 0.45, 0);
     campGroup.add(flame);
 
-    // Warm campfire point light (short range so zero bleed!)
     const fLight = new THREE.PointLight(0xff9b42, 3.2, 16, 1.8);
     fLight.position.set(0, gy + 1.15, 0);
     campGroup.add(fLight);
 
-    // Simple weathered timber lean-to / ranger tent
-    const tentGeo = new THREE.ConeGeometry(2.6, 2.3, 3);
-    chunk.geometries.push(tentGeo);
-    const tent = new THREE.Mesh(tentGeo, roofMat);
-    tent.position.set(-4.2, gy + 1.1, -1.6);
-    tent.rotation.y = poi.rotY;
-    tent.scale.set(1.3, 1.0, 1.6);
-    campGroup.add(tent);
-    colliderGrid.addCircle(poi.x - 4.2, poi.z - 1.6, 2.1, chunk.id);
-
-    // CC0 camp clutter
     const slots: Array<{ slot: ModelSlotName; x: number; z: number; h: number }> = [
       { slot: 'wooden_crate', x: 2.8, z: -2.1, h: 0.78 },
       { slot: 'barrel_b', x: 3.9, z: -1.4, h: 0.92 },
@@ -796,12 +819,7 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       { slot: 'wooden_lantern', x: -2.4, z: 1.4, h: 0.40 },
     ];
     for (const s of slots) {
-      const m = buildMiniGlbClone(cc0Assets, s.slot, s.h);
-      if (m) {
-        m.position.set(s.x, getWorldHeight(poi.x + s.x, poi.z + s.z) - 0.04, s.z);
-        m.rotation.y = poi.rotY + s.x;
-        campGroup.add(m);
-      }
+      queuePropInstance(s.slot, poi.x + s.x, getWorldHeight(poi.x + s.x, poi.z + s.z) - 0.04, poi.z + s.z, s.h, poi.rotY + s.x);
     }
 
     chunk.hasCamp = true;
@@ -826,6 +844,7 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       group: cGroup,
       geometries: [],
       materials: [],
+      instancedMeshes: [],
       sweepingBeams: [],
       flameMats: [],
       hasTown: false,
@@ -942,6 +961,7 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       crowns.instanceMatrix.needsUpdate = true;
       if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
       cGroup.add(trunks, crowns);
+      chunk.instancedMeshes.push(trunks, crowns);
     }
 
     if (snagTransforms.length > 0) {
@@ -952,6 +972,7 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       }
       snags.instanceMatrix.needsUpdate = true;
       cGroup.add(snags);
+      chunk.instancedMeshes.push(snags);
     }
 
     if (boulderTransforms.length > 0) {
@@ -962,9 +983,11 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       }
       boulders.instanceMatrix.needsUpdate = true;
       cGroup.add(boulders);
+      chunk.instancedMeshes.push(boulders);
     }
 
-    // 3) Desert scrub & swamp clutter using real CC0 glTF models (budgeted for fast draw calls)
+    // 3) Desert scrub & swamp clutter instanced from shared CC0 glTF templates
+    propBatcher.clear();
     for (let i = 0; i < 2; i++) {
       const wx = minX + rng() * CHUNK_SIZE;
       const wz = minZ + rng() * CHUNK_SIZE;
@@ -978,15 +1001,10 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
               : null;
       if (!slot) continue;
       const h = slot === 'dead_branch' ? 1.65 : slot === 'desert_shrub' ? 1.15 : 0.72;
-      const cl = buildMiniGlbClone(cc0Assets, slot, h);
-      if (cl) {
-        cl.position.set(wx, wy - 0.08, wz);
-        cl.rotation.y = rng() * Math.PI * 2;
-        cGroup.add(cl);
-      }
+      queuePropInstance(slot, wx, wy - 0.08, wz, h, rng() * Math.PI * 2);
     }
 
-    // 4) Build any seeded POI whose center belongs to this chunk
+    // 4) Build any seeded POI whose center belongs to this chunk (queues POI props into propBatcher!)
     for (const poi of pois) {
       const pcx = Math.floor(poi.x / CHUNK_SIZE);
       const pcz = Math.floor(poi.z / CHUNK_SIZE);
@@ -997,6 +1015,9 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       }
     }
 
+    // Flush ALL chunk & POI CC0 props into 1 InstancedMesh per (slot, submesh)!
+    flushPropInstances(chunk);
+
     group.add(cGroup);
     loaded.set(id, chunk);
   }
@@ -1005,6 +1026,9 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     const ch = loaded.get(id);
     if (!ch) return;
     group.remove(ch.group);
+    for (const inst of ch.instancedMeshes) {
+      inst.dispose();
+    }
     ch.geometries.forEach((g) => g.dispose());
     ch.materials.forEach((m) => m.dispose());
     colliderGrid?.unregisterChunk(id);
@@ -1051,12 +1075,12 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       lastIsNight = isNight;
 
       // Animate lighthouse sweeping beams & camp flames
+      beamMat.uniforms.uOpacity.value = lastIsNight ? 0.26 : 0.10;
       for (const ch of loaded.values()) {
         for (const beam of ch.sweepingBeams) {
           beam.rotation.y = elapsedTime * 0.55;
           beam.visible = true;
         }
-        beamMat.uniforms.uOpacity.value = lastIsNight ? 0.26 : 0.10;
         for (let i = 0; i < ch.flameMats.length; i++) {
           ch.flameMats[i].uniforms.uTime.value = elapsedTime + i * 2.1;
           ch.flameMats[i].uniforms.uDraft.value = 0.25;
@@ -1126,6 +1150,15 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       crownGeo.dispose();
       snagGeo.dispose();
       boulderGeo.dispose();
+      unitBoxGeo.dispose();
+      unitPlaneGeo.dispose();
+      unitCyl6Geo.dispose();
+      unitCyl12Geo.dispose();
+      unitCone4Geo.dispose();
+      unitCone12Geo.dispose();
+      unitSphereGeo.dispose();
+      unitRockGeo.dispose();
+      unitTentGeo.dispose();
       trunkMat.dispose();
       pineCrownMat.dispose();
       snagMat.dispose();

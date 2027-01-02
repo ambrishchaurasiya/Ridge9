@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createTriplanarRockMaterial } from '../shaders/triplanarRockShader';
 import type { ShelterBox, SpatialColliderGrid } from './colliders';
 import { LANDMARKS, WATER_LEVEL } from './constants';
+import { mergeStaticChildrenInGroup } from './geoBatch';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 import { getRoadPoints, getTerrainHeight, sampleFootprint } from './terrain';
 
@@ -733,6 +734,11 @@ export function createLandmarks(
   const radio = createEastRidgeRadioTower(textures);
   const road = createSouthLoggingRoadDetails(textures);
   const cliff = createWestCliffOverhang(textures);
+
+  mergeStaticChildrenInGroup(cabin.structureGroup);
+  mergeStaticChildrenInGroup(radio.group, new Set([...radio.beaconHalos]));
+  mergeStaticChildrenInGroup(road);
+  mergeStaticChildrenInGroup(cliff);
 
   group.add(cabin.group, radio.group, road, cliff);
 

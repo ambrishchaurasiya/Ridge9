@@ -154,6 +154,15 @@ export function createTrailMarkersAndSurvivalProps(
   const reflGeo = new THREE.BoxGeometry(0.11, 0.16, 0.03);
   const ribbonGeo = new THREE.BoxGeometry(0.28, 0.09, 0.02);
 
+  const postMats: THREE.Matrix4[] = [];
+  const reflMats: THREE.Matrix4[] = [];
+  const ribMats: THREE.Matrix4[] = [];
+  const tmpM = new THREE.Matrix4();
+  const tmpP = new THREE.Vector3();
+  const tmpQ = new THREE.Quaternion();
+  const tmpS = new THREE.Vector3(1, 1, 1);
+  const tmpE = new THREE.Euler();
+
   const placeMarkersForTrail = (id: TrailId, step: number, offsetSide: number) => {
     const pts = getTrailPoints(id);
     for (let i = 4; i < pts.length - 4; i += step) {
@@ -168,26 +177,49 @@ export function createTrailMarkersAndSurvivalProps(
       const mx = a.x + nx * offsetSide * side;
       const mz = a.y + nz * offsetSide * side;
       const my = getTerrainHeight(mx, mz);
+      const yaw = Math.atan2(dx, dz);
 
-      const post = new THREE.Mesh(stakeGeo, stakeMat);
-      post.position.set(mx, my + 0.48, mz); // buried ~0.24m
-      group.add(post);
+      tmpP.set(mx, my + 0.48, mz);
+      tmpE.set(0, 0, 0);
+      tmpQ.setFromEuler(tmpE);
+      tmpM.compose(tmpP, tmpQ, tmpS);
+      postMats.push(tmpM.clone());
 
-      const refl = new THREE.Mesh(reflGeo, reflectorMat);
-      refl.position.set(mx, my + 1.05, mz);
-      refl.rotation.y = Math.atan2(dx, dz);
-      group.add(refl);
+      tmpP.set(mx, my + 1.05, mz);
+      tmpE.set(0, yaw, 0);
+      tmpQ.setFromEuler(tmpE);
+      tmpM.compose(tmpP, tmpQ, tmpS);
+      reflMats.push(tmpM.clone());
 
-      const rib = new THREE.Mesh(ribbonGeo, orangeRibbonMat);
-      rib.position.set(mx + nx * 0.12 * side, my + 0.92, mz + nz * 0.12 * side);
-      rib.rotation.y = Math.atan2(dx, dz) + 0.35;
-      group.add(rib);
+      tmpP.set(mx + nx * 0.12 * side, my + 0.92, mz + nz * 0.12 * side);
+      tmpE.set(0, yaw + 0.35, 0);
+      tmpQ.setFromEuler(tmpE);
+      tmpM.compose(tmpP, tmpQ, tmpS);
+      ribMats.push(tmpM.clone());
     }
   };
 
   placeMarkersForTrail('north', 7, 4.7);
   placeMarkersForTrail('east', 7, 4.7);
   placeMarkersForTrail('south', 8, 6.2);
+
+  if (postMats.length > 0) {
+    const postInst = new THREE.InstancedMesh(stakeGeo, stakeMat, postMats.length);
+    const reflInst = new THREE.InstancedMesh(reflGeo, reflectorMat, reflMats.length);
+    const ribInst = new THREE.InstancedMesh(ribbonGeo, orangeRibbonMat, ribMats.length);
+    for (let i = 0; i < postMats.length; i++) {
+      postInst.setMatrixAt(i, postMats[i]);
+      reflInst.setMatrixAt(i, reflMats[i]);
+      ribInst.setMatrixAt(i, ribMats[i]);
+    }
+    postInst.instanceMatrix.needsUpdate = true;
+    reflInst.instanceMatrix.needsUpdate = true;
+    ribInst.instanceMatrix.needsUpdate = true;
+    postInst.computeBoundingSphere();
+    reflInst.computeBoundingSphere();
+    ribInst.computeBoundingSphere();
+    group.add(postInst, reflInst, ribInst);
+  }
 
   // ---------------------------------------------------------------------------
   // 3. North Cabin Porch Brazier / Lantern (Fast Warm-Up Zone!)
@@ -346,6 +378,9 @@ export function createTrailMarkersAndSurvivalProps(
     dispose() {
       signTextures.forEach((t) => t.dispose());
       group.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        }
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
           if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());

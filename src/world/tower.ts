@@ -3,6 +3,7 @@ import { createProceduralFlameMaterial } from '../shaders/flameShader';
 import { createRainGlassMaterial } from '../shaders/rainGlassShader';
 import { attachWetWoodShader } from '../shaders/wetWoodShader';
 import { TOWER_DECK_Y, TOWER_GROUND_Y, TOWER_HEIGHT, TOWER_POS } from './constants';
+import { mergeStaticChildrenInGroup } from './geoBatch';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 import { LANDINGS, STAIR_GAP, STAIR_RAMPS } from './stairsLayout';
 import { getTerrainHeight } from './terrain';
@@ -1731,6 +1732,28 @@ export function createLookoutTower(
   const tmpToTarget = new THREE.Vector3();
 
   void TOWER_GROUND_Y;
+
+  // Merge static same-material geometry (railings, stilts, stairs, bracing, studs, trim, furniture)
+  const towerExclude = new Set<THREE.Object3D>([
+    doorPivot,
+    pendantPivot,
+    anemometer,
+    alidadeSpinner,
+    hourPivot,
+    minPivot,
+    breakerLeverPivot,
+    chargerLed,
+    emberSlit,
+    ...steamWisps,
+    ...flameWisps,
+  ]);
+  mergeStaticChildrenInGroup(group, towerExclude);
+  occluders.length = 0;
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.castShadow && !(obj.material instanceof THREE.ShaderMaterial)) {
+      occluders.push(obj);
+    }
+  });
 
   return {
     group,

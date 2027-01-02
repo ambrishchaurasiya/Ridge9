@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { LoadedCC0Assets, ModelSlotName } from '../engine/assetLoader';
 import { createProceduralFlameMaterial } from '../shaders/flameShader';
 import { COMPOUND_LAYOUT, type SpatialColliderGrid } from './colliders';
@@ -76,7 +77,119 @@ export function createCC0WorldProps(
 
   const flameMats: THREE.ShaderMaterial[] = [];
   const lanternLights: THREE.PointLight[] = [];
+  const instancedMeshes: THREE.InstancedMesh[] = [];
+  const ownedGeos: THREE.BufferGeometry[] = [];
+  const ownedMats: THREE.Material[] = [];
   let propCount = 0;
+
+  // Shared per-slot template cache for instanced terrain clutter (zero cloned geometries/materials!)
+  interface PropPart {
+    geometry: THREE.BufferGeometry;
+    material: THREE.Material;
+    localMatrix: THREE.Matrix4;
+  }
+  const partCache = new Map<ModelSlotName, PropPart[]>();
+  const getSlotParts = (slot: ModelSlotName): PropPart[] | null => {
+    if (partCache.has(slot)) return partCache.get(slot)!;
+    const gltf = assets.models[slot];
+    if (!gltf) return null;
+    gltf.scene.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(gltf.scene);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    const normScale = 1.0 / Math.max(size.y, 0.001);
+    const normMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(-center.x * normScale, -box.min.y * normScale, -center.z * normScale),
+      new THREE.Quaternion(),
+      new THREE.Vector3(normScale, normScale, normScale),
+    );
+    const rootInv = new THREE.Matrix4().copy(gltf.scene.matrixWorld).invert();
+    const parts: PropPart[] = [];
+    gltf.scene.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || Array.isArray(obj.material)) return;
+      const local = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld);
+      local.premultiply(normMat);
+      parts.push({ geometry: obj.geometry, material: obj.material, localMatrix: local });
+    });
+    partCache.set(slot, parts);
+    return parts.length > 0 ? parts : null;
+  };
+
+  interface QueuedInst {
+    matrix: THREE.Matrix4;
+    castShadow: boolean;
+    colorMul?: number;
+  }
+  const instQueues = new Map<string, { slot: ModelSlotName; castShadow: boolean; items: QueuedInst[] }>();
+  const tmpM4 = new THREE.Matrix4();
+  const tmpPos = new THREE.Vector3();
+  const tmpQuat = new THREE.Quaternion();
+  const tmpEuler = new THREE.Euler();
+  const tmpScale = new THREE.Vector3();
+  const tmpCol = new THREE.Color();
+
+  const addInstancedTerrainProp = (
+    slot: ModelSlotName,
+    x: number,
+    z: number,
+    height: number,
+    rotY: number,
+    sink = 0.04,
+    options?: { castShadow?: boolean; radiusCollider?: number; colorMul?: number },
+  ): boolean => {
+    const parts = getSlotParts(slot);
+    if (!parts) return false;
+    const gy = getTerrainHeight(x, z);
+    tmpPos.set(x, gy - sink, z);
+    tmpEuler.set(0, rotY, 0);
+    tmpQuat.setFromEuler(tmpEuler);
+    tmpScale.set(height, height, height);
+    tmpM4.compose(tmpPos, tmpQuat, tmpScale);
+    const cs = Boolean(options?.castShadow);
+    const key = `${slot}_${cs ? 1 : 0}`;
+    let q = instQueues.get(key);
+    if (!q) {
+      q = { slot, castShadow: cs, items: [] };
+      instQueues.set(key, q);
+    }
+    q.items.push({ matrix: tmpM4.clone(), castShadow: cs, colorMul: options?.colorMul });
+    if (options?.radiusCollider && colliderGrid) {
+      colliderGrid.addCircle(x, z, options.radiusCollider);
+    }
+    propCount += 1;
+    return true;
+  };
+
+  const flushInstancedProps = () => {
+    const localM = new THREE.Matrix4();
+    for (const entry of instQueues.values()) {
+      const parts = getSlotParts(entry.slot);
+      if (!parts || entry.items.length === 0) continue;
+      const hasTint = entry.items.some((it) => it.colorMul !== undefined);
+      for (const part of parts) {
+        const inst = new THREE.InstancedMesh(part.geometry, part.material, entry.items.length);
+        inst.castShadow = entry.castShadow;
+        inst.receiveShadow = true;
+        for (let i = 0; i < entry.items.length; i++) {
+          localM.multiplyMatrices(entry.items[i].matrix, part.localMatrix);
+          inst.setMatrixAt(i, localM);
+          if (hasTint) {
+            const c = entry.items[i].colorMul ?? 1.0;
+            tmpCol.setRGB(c, c, c);
+            inst.setColorAt(i, tmpCol);
+          }
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.computeBoundingSphere();
+        group.add(inst);
+        instancedMeshes.push(inst);
+      }
+    }
+    instQueues.clear();
+  };
 
   const addTerrainProp = (
     slot: ModelSlotName,
@@ -220,24 +333,26 @@ export function createCC0WorldProps(
   const campLantern = addTerrainProp('wooden_lantern', fc.x - 1.75, fc.z + 1.45, 0.42, 0.3, 0.03, { castShadow: false });
   if (campLantern) addLanternFlame(campLantern, 0.15, 0.75);
 
-  // Scenic MIT Rocketbox Roe Deer standing quietly near meadow clearing edge
+  // Scenic MIT Rocketbox Roe Deer (SkinnedMesh — MUST use SkeletonUtils.clone!)
   const deerGltf = assets.characters.deer_roe;
   if (deerGltf) {
-    const deer = deerGltf.scene.clone(true);
+    const deer = cloneSkinned(deerGltf.scene) as THREE.Group;
     deer.updateMatrixWorld(true);
     const db = new THREE.Box3().setFromObject(deer);
     const ds = new THREE.Vector3();
     db.getSize(ds);
-    const sc = ds.y > 0.05 ? 1.12 / ds.y : 1.0;
+    const sc = ds.y > 0.05 ? 1.18 / ds.y : 1.0;
     deer.scale.setScalar(sc);
     const dx = -22.5;
     const dz = -38.5;
-    deer.position.set(dx, getTerrainHeight(dx, dz) - db.min.y * sc - 0.04, dz);
+    const groundY = Math.max(WATER_LEVEL + 0.25, getTerrainHeight(dx, dz));
+    deer.position.set(dx, groundY - db.min.y * sc - 0.04, dz);
     deer.rotation.y = 1.15;
     deer.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         o.castShadow = true;
         o.receiveShadow = true;
+        o.frustumCulled = false;
       }
     });
     group.add(deer);
@@ -285,9 +400,10 @@ export function createCC0WorldProps(
     [-31, -8, 1.05, 'tree_stump_a'],
   ];
   for (const [bx, bz, bh, slot] of heroBoulders) {
-    addTerrainProp(slot, bx, bz, bh, rng() * Math.PI * 2, bh * 0.22, {
-      castShadow: true,
-      receiveShadow: true,
+    const heavyHighPoly =
+      slot === 'rock_moss_a' || slot === 'rock_moss_b' || slot === 'rock_cliff_tall' || slot === 'tree_stump_a' || slot === 'tree_stump_b';
+    addInstancedTerrainProp(slot, bx, bz, bh, rng() * Math.PI * 2, bh * 0.22, {
+      castShadow: !heavyHighPoly,
       radiusCollider: slot.startsWith('tree_stump') ? 0.55 : bh * 0.45,
       colorMul: 0.92 + rng() * 0.16,
     });
@@ -306,26 +422,23 @@ export function createCC0WorldProps(
   ];
   for (const [wx, wz, h] of branchSpots) {
     if (getLakeNormalizedDistance(wx, wz) < 1.08) continue;
-    addTerrainProp('fallen_branches', wx, wz, h, rng() * Math.PI * 2, 0.12, {
+    addInstancedTerrainProp('fallen_branches', wx, wz, h, rng() * Math.PI * 2, 0.12, {
       castShadow: false,
-      receiveShadow: true,
     });
   }
 
-  // Scatter photoscanned ferns & shrubs right along clearing rim & trail shoulders
+  // Scatter photoscanned ferns & shrubs right along clearing rim & trail shoulders (INSTANCED!)
   const trails = [...getTrailPoints('north'), ...getTrailPoints('east'), ...getTrailPoints('south')];
   let placedFoliage = 0;
   for (let i = 0; i < 62 && placedFoliage < 46; i++) {
     let fx = 0;
     let fz = 0;
     if (i < 22) {
-      // Clearing perimeter
       const ang = (i / 22) * Math.PI * 2 + (rng() - 0.5) * 0.28;
       const rad = 16 + rng() * 34;
       fx = Math.cos(ang) * rad;
       fz = Math.sin(ang) * rad;
     } else {
-      // Trail shoulder framing
       const pt = trails[Math.floor(rng() * trails.length)];
       if (!pt) continue;
       const side = rng() > 0.5 ? 1 : -1;
@@ -343,12 +456,12 @@ export function createCC0WorldProps(
 
     const slot: ModelSlotName = i % 2 === 0 ? 'forest_fern' : 'forest_shrub';
     const h = slot === 'forest_fern' ? 0.58 + rng() * 0.42 : 0.65 + rng() * 0.48;
-    const p = addTerrainProp(slot, fx, fz, h, rng() * Math.PI * 2, 0.08, {
-      castShadow: false,
-      receiveShadow: true,
-    });
-    if (p) placedFoliage += 1;
+    if (addInstancedTerrainProp(slot, fx, fz, h, rng() * Math.PI * 2, 0.08, { castShadow: false })) {
+      placedFoliage += 1;
+    }
   }
+
+  flushInstancedProps();
 
   return {
     group,
@@ -365,13 +478,9 @@ export function createCC0WorldProps(
     },
     dispose() {
       flameMats.forEach((m) => m.dispose());
-      group.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
-        }
-      });
+      instancedMeshes.forEach((im) => im.dispose());
+      ownedGeos.forEach((g) => g.dispose());
+      ownedMats.forEach((m) => m.dispose());
     },
   };
 }

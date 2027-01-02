@@ -3,6 +3,7 @@ import type { InputState } from '../engine/input';
 import { OUTER_EXPLORE_LIMIT, getWorldHeight } from './biomes';
 import { COMPOUND_LAYOUT, type ShelterBox, type SpatialColliderGrid } from './colliders';
 import { TOWER_POS, WATER_LEVEL } from './constants';
+import { mergeStaticChildrenInGroup } from './geoBatch';
 
 export interface VehicleState {
   x: number;
@@ -78,6 +79,7 @@ function createWheel(tireMat: THREE.Material, hubMat: THREE.Material): THREE.Gro
   const cap = new THREE.Mesh(hubCapGeo, hubMat);
   wheel.add(cap);
 
+  mergeStaticChildrenInGroup(wheel);
   return wheel;
 }
 
@@ -340,6 +342,7 @@ export function createForestryJeep(): ForestryJeepBundle {
   spareWheel.position.set(0, 1.24, -2.44);
   spareWheel.scale.setScalar(0.84);
   bodyPivot.add(spareWheel);
+  mergeStaticChildrenInGroup(bodyPivot, new Set([steeringPivot, spareWheel]));
 
   // 4 Articulated Wheels (front pair steer inside knuckles, all 4 spin!)
   const wheelKnuckles: THREE.Group[] = [];

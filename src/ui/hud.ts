@@ -3,6 +3,8 @@ import type { PlayerTelemetry } from '../gameplay/playerController';
 export interface RenderStats {
   calls: number;
   triangles: number;
+  geometries?: number;
+  textures?: number;
   frameMs?: number;
   chunks?: number;
   biome?: string;
@@ -458,10 +460,14 @@ export function createHud(container: HTMLElement): HudController {
                 ? `${Math.round(renderStats.triangles / 1000)}k`
                 : `${renderStats.triangles}`;
             const msStr = renderStats.frameMs !== undefined ? ` · ${renderStats.frameMs.toFixed(1)}ms` : '';
+            const memStr =
+              renderStats.geometries !== undefined && renderStats.textures !== undefined
+                ? ` · ${renderStats.geometries} GEO · ${renderStats.textures} TEX`
+                : '';
             const chunkStr = renderStats.chunks !== undefined ? ` · ${renderStats.chunks} CHK` : '';
             const biomeStr = renderStats.biome ? ` · ${renderStats.biome.toUpperCase()}` : '';
             const seedStr = renderStats.seed ? ` · ${renderStats.seed}` : '';
-            fpsEl.textContent = `${fps} FPS${msStr} · ${renderStats.calls} DC · ${triStr} Δ${chunkStr}${biomeStr}${seedStr}${moodSuffix}`;
+            fpsEl.textContent = `${fps} FPS${msStr} · ${renderStats.calls} DC · ${triStr} Δ${memStr}${chunkStr}${biomeStr}${seedStr}${moodSuffix}`;
           } else {
             fpsEl.textContent = `${fps} FPS${moodSuffix}`;
           }

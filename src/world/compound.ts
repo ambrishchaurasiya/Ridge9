@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createProceduralFlameMaterial } from '../shaders/flameShader';
 import { attachWetWoodShader } from '../shaders/wetWoodShader';
 import { COMPOUND_LAYOUT, type ShelterBox, type SpatialColliderGrid } from './colliders';
+import { mergeStaticChildrenInGroup } from './geoBatch';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 import { getTerrainHeight, sampleFootprint } from './terrain';
 import type { ColliderBox } from './tower';
@@ -576,6 +577,16 @@ export function createGroundCompound(
   }
   group.add(benchGroup);
   registerBox(bn.x, bn.z, 1.15, 0.65);
+
+  // Merge static same-material geometry across generator shed, outhouse, woodpile, campfire ring & bench!
+  const compoundExclude = new Set<THREE.Object3D>([genLed, ...fireSmoke, ...fireEmbers]);
+  mergeStaticChildrenInGroup(group, compoundExclude);
+  occluders.length = 0;
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.castShadow && !(obj.material instanceof THREE.ShaderMaterial)) {
+      occluders.push(obj);
+    }
+  });
 
   return {
     group,

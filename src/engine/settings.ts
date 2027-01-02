@@ -61,7 +61,7 @@ export const QUALITY_PRESET_SPECS: Record<QualityTier, QualityPresetSpec> = {
     indoorShadowMapSize: 512,
     searchlightShadows: true,
     reflectionsEnabled: true,
-    reflectionScale: 0.40,
+    reflectionScale: 0.50,
     rainDropCount: 900,
     grassCount: 6500,
     weatherEffectsEnabled: true,

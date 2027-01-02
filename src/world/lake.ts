@@ -130,8 +130,14 @@ export function createLake(
         return;
       }
 
-      // Skip reflection pass when camera is below water
+      // Skip reflection pass when camera is below water or far away in outer biomes
       if (camera.position.y <= WATER_LEVEL + 0.1) {
+        material.uniforms.uUsePlanarRefl.value = 0.0;
+        return;
+      }
+      const ldx = camera.position.x - LAKE_CENTER.x;
+      const ldz = camera.position.z - LAKE_CENTER.z;
+      if (ldx * ldx + ldz * ldz > 680 * 680) {
         material.uniforms.uUsePlanarRefl.value = 0.0;
         return;
       }
@@ -194,7 +200,7 @@ export function createLake(
       renderer.render(scene, reflCam);
 
       renderer.setRenderTarget(prevRT);
-      renderer.clippingPlanes = prevClipPlanes.slice();
+      renderer.clippingPlanes = prevClipPlanes;
       renderer.shadowMap.autoUpdate = prevShadowAuto;
       mesh.visible = prevVis;
       if (hideDuringReflection) {

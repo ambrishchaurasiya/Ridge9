@@ -126,7 +126,7 @@ export interface Ridge9DebugHandle {
     inVehicle: boolean;
     summary: ReturnType<AnomalyManager['getSummary']>;
   };
-  getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number; mood: string };
+  getRenderStats: () => { calls: number; triangles: number; geometries: number; textures: number; trees: number; clutter: number; mood: string; biome: string };
   getAssetStats: () => { cc0Active: boolean; textures: number; hdris: number; models: number; characters: number; placedProps: number };
   setStalkerDemo: (active: boolean, x?: number, z?: number) => void;
   getActorStats: () => { playerBodyLoaded: boolean; stalkerLoaded: boolean; dropInOverrides: number };
@@ -140,6 +140,7 @@ export interface Ridge9DebugHandle {
   setDrawDistance: (dd: DrawDistanceTier) => void;
   setAnisotropy: (lv: AnisotropyLevel) => void;
   snapToolsNow: () => void;
+  auditScene: () => Array<{ name: string; meshes: number; inst: number; shadow: number; vis: boolean }>;
 }
 
 declare global {
@@ -1495,12 +1496,16 @@ async function bootstrap(): Promise<void> {
         };
       },
       getRenderStats() {
+        const pp = postProcessing.getLastRenderStats();
         return {
-          calls: renderer.info.render.calls,
-          triangles: renderer.info.render.triangles,
+          calls: pp.calls,
+          triangles: pp.triangles,
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
           trees: forest.treeCount,
           clutter: forest.clutterCount,
           mood: activePreset.label,
+          biome: getBiomeAt(camera.position.x, camera.position.z),
         };
       },
       setMapView(mode) {
@@ -1565,6 +1570,23 @@ async function bootstrap(): Promise<void> {
         for (let i = 0; i < 40; i++) {
           tools.update(0.05, simTime, z, lastWeatherState.rainIntensity, lastWeatherState.mistStrength, false, allOccluders);
         }
+      },
+      auditScene() {
+        return scene.children.map((ch) => {
+          let meshes = 0;
+          let inst = 0;
+          let shadow = 0;
+          ch.traverse((o) => {
+            if (o instanceof THREE.InstancedMesh) {
+              inst += 1;
+              if (o.castShadow) shadow += 1;
+            } else if (o instanceof THREE.Mesh) {
+              meshes += 1;
+              if (o.castShadow) shadow += 1;
+            }
+          });
+          return { name: ch.name || ch.type, meshes, inst, shadow, vis: ch.visible };
+        }).filter((r) => r.meshes + r.inst > 0);
       },
     };
   }
@@ -2022,7 +2044,15 @@ async function bootstrap(): Promise<void> {
     // Keep sky dome centered on active camera across the entire 4km x 4km seeded world
     sky.mesh.position.copy(camera.position);
 
-    // 2. Frustum-culled planar lake reflection render pass
+    // Distance-cull tiny core micro-detail props when player explores far outer biomes (> 580m)
+    const coreDistSq = camera.position.x * camera.position.x + camera.position.z * camera.position.z;
+    const nearCore = coreDistSq < 580 * 580;
+    cc0Props.group.visible = nearCore;
+    trailWorld.group.visible = nearCore;
+    compound.group.visible = nearCore;
+    jeep.group.visible = inVehicle || camera.position.distanceToSquared(jeep.position) < 420 * 420;
+
+    // 2. Frustum-cull planar lake reflection render pass
     lake.renderReflection(renderer, scene, camera, [weather.rainMesh, weather.mistGroup, biomeFX.group, playerBody.group]);
 
     // 3. Main Linear HDR pass -> Selective UnrealBloomPass -> Contact AO + ACES + Film Grain -> sRGB
@@ -2045,6 +2075,8 @@ async function bootstrap(): Promise<void> {
       {
         calls: ppStats.calls,
         triangles: ppStats.triangles,
+        geometries: renderer.info.memory.geometries,
+        textures: renderer.info.memory.textures,
         frameMs,
         chunks: chunkStats.loadedChunks,
         biome: activeBiome,
