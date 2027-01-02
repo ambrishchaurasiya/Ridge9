@@ -69,6 +69,9 @@ import { createLookoutTower, type CabinInteractableId } from './world/tower';
 import { createTrailMarkersAndSurvivalProps } from './world/trailMarkers';
 import { createForestAndRocks } from './world/trees';
 import { createForestryJeep, type VehicleState } from './world/vehicle';
+import { loadDropInActors } from './engine/actorLoader';
+import { createPlayerBody, type PlayerBodyAnimState } from './world/playerBody';
+import { createStalkerActor } from './world/stalkerActor';
 import { createWeatherSystem } from './world/weather';
 import { createSeededWorldMapDataUrl } from './world/worldAtlasMap';
 
@@ -124,7 +127,9 @@ export interface Ridge9DebugHandle {
     summary: ReturnType<AnomalyManager['getSummary']>;
   };
   getRenderStats: () => { calls: number; triangles: number; trees: number; clutter: number; mood: string };
-  getAssetStats: () => { cc0Active: boolean; textures: number; hdris: number; models: number; placedProps: number };
+  getAssetStats: () => { cc0Active: boolean; textures: number; hdris: number; models: number; characters: number; placedProps: number };
+  setStalkerDemo: (active: boolean, x?: number, z?: number) => void;
+  getActorStats: () => { playerBodyLoaded: boolean; stalkerLoaded: boolean; dropInOverrides: number };
   setSeed: (seed: string) => string;
   getSeed: () => string;
   getWorldPois: () => readonly WorldPoi[];
@@ -254,6 +259,14 @@ async function bootstrap(): Promise<void> {
 
   const biomeFX = createBiomeAtmosphereFX();
   scene.add(biomeFX.group);
+
+  const dropInActors = await loadDropInActors();
+  const playerBody = createPlayerBody(cc0);
+  scene.add(playerBody.group);
+  const stalkerActor = createStalkerActor(cc0);
+  scene.add(stalkerActor.group);
+  let stalkerDemoActive = false;
+
   colliderGrid.setVehicleCircle(jeep.position.x, jeep.position.z, 1.85);
 
   const survival = new SurvivalSystem();
@@ -1521,7 +1534,19 @@ async function bootstrap(): Promise<void> {
           textures: Object.keys(cc0.textures).length,
           hdris: Object.keys(cc0.hdris).length,
           models: Object.keys(cc0.models).length,
+          characters: Object.keys(cc0.characters).length,
           placedProps: cc0Props.propCount,
+        };
+      },
+      setStalkerDemo(active, x, z) {
+        stalkerDemoActive = active;
+        stalkerActor.setActive(active, x, z);
+      },
+      getActorStats() {
+        return {
+          playerBodyLoaded: playerBody.isLoaded,
+          stalkerLoaded: stalkerActor.isLoaded,
+          dropInOverrides: Object.keys(dropInActors.overrides).length,
         };
       },
       setQualityTier(tier) {
@@ -1952,11 +1977,51 @@ async function bootstrap(): Promise<void> {
       activePreset.lights.keyIsMoon,
     );
 
+    // 1c. Update True First-Person Ranger Body, Rigged Stalker Entity & Drop-In Actors
+    dropInActors.update(dt);
+    const jsBody = jeep.getState();
+    const footPose = player.getFootPosition();
+    let bodyAnim: PlayerBodyAnimState = 'idle';
+    if (inVehicle) {
+      bodyAnim = 'sit';
+      const sh = Math.sin(jsBody.heading);
+      const ch = Math.cos(jsBody.heading);
+      // Match vehicle.ts left-hand driver seat local (0.46, 0.96, -0.08) rotated by heading
+      playerBody.update(
+        dt,
+        jsBody.x + 0.46 * ch - 0.08 * sh,
+        jsBody.y + 0.16,
+        jsBody.z - 0.46 * sh - 0.08 * ch,
+        jsBody.heading,
+        bodyAnim,
+        jsBody.cameraMode === 'cab',
+      );
+      playerBody.setVisible(gamePhase !== 'menu' && jsBody.cameraMode !== 'cab');
+    } else {
+      const moveLen = (input.state.forward || input.state.backward || input.state.left || input.state.right) ? 1 : 0;
+      if (footPose.crouching) bodyAnim = 'crouch';
+      else if (moveLen > 0 && input.state.sprint) bodyAnim = 'sprint';
+      else if (moveLen > 0) bodyAnim = 'walk';
+      playerBody.update(dt, footPose.x, footPose.y, footPose.z, player.yaw, bodyAnim, true);
+      playerBody.setVisible(gamePhase !== 'menu' && toolsState.zoomAmount < 0.25);
+    }
+
+    const stalkEv = anomalyManager.activeEvents.find((e) => e.def.id === 'stalking_figure');
+    if (stalkEv && stalkerActor.isLoaded) {
+      stalkEv.object.visible = false; // Replace placeholder cylinder with real rigged Rocketbox avatar!
+      stalkerActor.setActive(true, stalkEv.object.position.x, stalkEv.object.position.z);
+      stalkerActor.update(dt, simTime, camera.position);
+    } else if (stalkerDemoActive && stalkerActor.isLoaded) {
+      stalkerActor.update(dt, simTime, camera.position);
+    } else {
+      stalkerActor.setActive(false);
+    }
+
     // Keep sky dome centered on active camera across the entire 4km x 4km seeded world
     sky.mesh.position.copy(camera.position);
 
     // 2. Frustum-culled planar lake reflection render pass
-    lake.renderReflection(renderer, scene, camera, [weather.rainMesh, weather.mistGroup, biomeFX.group]);
+    lake.renderReflection(renderer, scene, camera, [weather.rainMesh, weather.mistGroup, biomeFX.group, playerBody.group]);
 
     // 3. Main Linear HDR pass -> Selective UnrealBloomPass -> Contact AO + ACES + Film Grain -> sRGB
     const frameStartMs = performance.now();
@@ -2035,6 +2100,9 @@ async function bootstrap(): Promise<void> {
     tools.dispose();
     weather.dispose();
     biomeFX.dispose();
+    dropInActors.dispose();
+    playerBody.dispose();
+    stalkerActor.dispose();
     chunkManager.dispose(colliderGrid);
     jeep.dispose();
     groundCover.dispose();

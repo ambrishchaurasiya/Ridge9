@@ -291,8 +291,11 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
   const sidingTex = cc0Assets.textures.cabin_siding;
   const plankTex = cc0Assets.textures.wood_planks;
   const metalTex = cc0Assets.textures.corrugated_metal;
+  const roofTex = cc0Assets.textures.roof_shingles ?? metalTex;
   const stoneTex = cc0Assets.textures.concrete_stone;
+  const plasterTex = cc0Assets.textures.aged_plaster;
   const barkTex = cc0Assets.textures.pine_bark;
+  const mossyBarkTex = cc0Assets.textures.mossy_bark ?? barkTex;
   const cliffTex = cc0Assets.textures.cliff_rock;
   const forestTex = cc0Assets.textures.forest_floor;
   const snowTex = cc0Assets.textures.snow_ground;
@@ -307,7 +310,13 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     roughness: 0.94,
   });
   const pineCrownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, flatShading: true });
-  const snagMat = new THREE.MeshStandardMaterial({ color: 0x3b3831, roughness: 0.96, flatShading: true });
+  const snagMat = new THREE.MeshStandardMaterial({
+    color: 0x524c42,
+    map: mossyBarkTex?.map ?? null,
+    normalMap: mossyBarkTex?.normalMap ?? null,
+    roughnessMap: mossyBarkTex?.roughnessMap ?? null,
+    roughness: 0.96,
+  });
   const boulderMat = new THREE.MeshStandardMaterial({
     color: 0x7b7a75,
     map: cliffTex?.map ?? null,
@@ -330,12 +339,12 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     roughness: 0.86,
   });
   const roofMat = new THREE.MeshStandardMaterial({
-    color: 0x6b6058,
-    map: metalTex?.map ?? null,
-    normalMap: metalTex?.normalMap ?? null,
-    roughnessMap: metalTex?.roughnessMap ?? null,
-    roughness: 0.72,
-    metalness: 0.35,
+    color: 0x7a746e,
+    map: roofTex?.map ?? null,
+    normalMap: roofTex?.normalMap ?? null,
+    roughnessMap: roofTex?.roughnessMap ?? null,
+    roughness: 0.82,
+    metalness: 0.14,
   });
   const stoneMat = new THREE.MeshStandardMaterial({
     color: 0x8b8a84,
@@ -344,7 +353,13 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     roughnessMap: stoneTex?.roughnessMap ?? null,
     roughness: 0.90,
   });
-  const lhStripeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xd9d4c7, roughness: 0.78 });
+  const lhStripeWhiteMat = new THREE.MeshStandardMaterial({
+    color: 0xe6e0d2,
+    map: plasterTex?.map ?? null,
+    normalMap: plasterTex?.normalMap ?? null,
+    roughnessMap: plasterTex?.roughnessMap ?? null,
+    roughness: 0.84,
+  });
   const lhStripeRedMat = new THREE.MeshStandardMaterial({ color: 0x9c382c, roughness: 0.78 });
   const darkWindowMat = new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.25, metalness: 0.4 });
   const warmGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.45, 0.55) });
@@ -569,7 +584,23 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
     }
 
     // Street clutter using real CC0 glTF props
-    const townPropSlots: ModelSlotName[] = ['wooden_crate', 'barrel', 'wooden_crate_b', 'barrel_b', 'painted_bench', 'picnic_table', 'barrel_stove'];
+    const townPropSlots: ModelSlotName[] = [
+      'wooden_crate', 'barrel', 'wooden_crate_b', 'barrel_b',
+      'painted_bench', 'picnic_table', 'barrel_stove',
+      'wooden_table', 'wooden_chair', 'wooden_bookshelf', 'ammo_box',
+    ];
+    for (const side of [-1, 1]) {
+      const lamp = buildMiniGlbClone(cc0Assets, 'street_lamp', 3.9);
+      if (lamp) {
+        const lx = poi.x + dirX * (side * 8) + perpX * (side * 6.8);
+        const lz = poi.z + dirZ * (side * 8) + perpZ * (side * 6.8);
+        const ly = getWorldHeight(lx, lz);
+        if (ly >= SEA_LEVEL + 0.8) {
+          lamp.position.set(lx - poi.x, ly - 0.05, lz - poi.z);
+          townGroup.add(lamp);
+        }
+      }
+    }
     for (let i = 0; i < 10; i++) {
       const along = -28 + rng() * 56;
       const side = (rng() > 0.5 ? 1 : -1) * (5.5 + rng() * 4.5);
@@ -578,7 +609,7 @@ export function createChunkManager(cc0Assets: LoadedCC0Assets): ChunkManagerBund
       const py = getWorldHeight(px, pz);
       if (py < SEA_LEVEL + 0.8) continue;
       const slot = townPropSlots[Math.floor(rng() * townPropSlots.length)];
-      const h = slot === 'picnic_table' ? 0.85 : slot === 'painted_bench' ? 0.88 : slot === 'barrel_stove' ? 1.05 : 0.92;
+      const h = slot === 'picnic_table' ? 0.85 : slot === 'wooden_bookshelf' ? 1.85 : slot === 'painted_bench' ? 0.88 : slot === 'barrel_stove' ? 1.05 : slot === 'ammo_box' ? 0.34 : 0.92;
       const prop = buildMiniGlbClone(cc0Assets, slot, h);
       if (prop) {
         prop.position.set(px - poi.x, py - 0.04, pz - poi.z);

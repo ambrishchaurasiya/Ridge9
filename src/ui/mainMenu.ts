@@ -200,7 +200,7 @@ export function createMainMenu(
     if (rec.bestSeconds > 0 || rec.bestReports > 0) {
       recordLine.textContent = `ENDLESS RECORD · ${formatDuration(rec.bestSeconds)} · ${rec.bestReports} REPORTS`;
     } else {
-      recordLine.textContent = 'AMBRISOFT · BUILD 0.10.0';
+      recordLine.textContent = 'AMBRISOFT · BUILD 0.11.0';
     }
   };
   refreshRecords();

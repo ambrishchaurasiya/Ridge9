@@ -20,7 +20,7 @@ export function createLoadingScreen(container: HTMLElement): LoadingScreenContro
       <div class="r9-loading-track">
         <div class="r9-loading-fill" id="r9-loading-fill"></div>
       </div>
-      <div class="r9-loading-label" id="r9-loading-label">Preparing watchtower...</div>
+      <div class="r9-loading-label" id="r9-loading-label">Loading PBR Surfaces…</div>
     </div>
   `;
   container.appendChild(wrap);
@@ -32,7 +32,7 @@ export function createLoadingScreen(container: HTMLElement): LoadingScreenContro
     setProgress(progress01: number, label: string) {
       const pct = Math.max(0, Math.min(100, progress01 * 100));
       fillEl.style.width = `${pct.toFixed(1)}%`;
-      labelEl.textContent = label;
+      labelEl.textContent = `${label} (${Math.round(pct)}%)`;
     },
     hide() {
       wrap.classList.add('fade-out');

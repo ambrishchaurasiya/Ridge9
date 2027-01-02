@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 
 export type TextureSlotName =
@@ -14,19 +15,36 @@ export type TextureSlotName =
   | 'wool_fabric'
   | 'snow_ground'
   | 'swamp_mud'
-  | 'desert_sand';
+  | 'desert_sand'
+  | 'roof_shingles'
+  | 'shore_pebbles'
+  | 'mossy_bark'
+  | 'gravel_road'
+  | 'rusted_steel'
+  | 'red_rock_strata'
+  | 'worn_leather'
+  | 'aged_plaster';
 
-export type HdriSlotName = 'sunset' | 'twilight' | 'night' | 'overcast';
+export type HdriSlotName = 'sunset' | 'twilight' | 'night' | 'overcast' | 'dawn' | 'desert_dusk';
 
 export type ModelSlotName =
   | 'rock_boulder_a'
   | 'rock_boulder_b'
+  | 'rock_boulder_c'
+  | 'rock_cliff_tall'
+  | 'rock_moss_a'
+  | 'rock_moss_b'
+  | 'tree_stump_a'
+  | 'tree_stump_b'
   | 'fallen_branches'
   | 'forest_fern'
   | 'forest_shrub'
   | 'dead_branch'
   | 'desert_shrub'
   | 'wooden_lantern'
+  | 'lantern_iron'
+  | 'vintage_oil_lamp'
+  | 'candlestick'
   | 'wooden_crate'
   | 'wooden_crate_b'
   | 'barrel'
@@ -35,11 +53,27 @@ export type ModelSlotName =
   | 'wooden_bucket'
   | 'metal_toolbox'
   | 'hatchet'
+  | 'wooden_axe'
+  | 'sledgehammer'
+  | 'oil_can'
+  | 'ammo_box'
+  | 'food_cans'
+  | 'enamel_pot'
   | 'painted_bench'
   | 'picnic_table'
   | 'wooden_table'
   | 'wooden_chair'
-  | 'barrel_stove';
+  | 'wooden_bookshelf'
+  | 'barrel_stove'
+  | 'wall_clock_prop'
+  | 'street_lamp';
+
+export type CharacterSlotName =
+  | 'ranger_fire'
+  | 'stalker_dark'
+  | 'deer_roe'
+  | 'bird_sparrow'
+  | 'anims_male';
 
 export interface ScannedPbrSet {
   map?: THREE.Texture;
@@ -51,8 +85,9 @@ export interface ScannedPbrSet {
 export interface LoadedCC0Assets {
   active: boolean;
   textures: Partial<Record<TextureSlotName, ScannedPbrSet>>;
-  hdris: Partial<Record<HdriSlotName, THREE.Texture>>; // Pre-filtered PMREM textures!
+  hdris: Partial<Record<HdriSlotName, THREE.Texture>>; // Pre-filtered PMREM textures
   models: Partial<Record<ModelSlotName, GLTF>>;
+  characters: Partial<Record<CharacterSlotName, GLTF>>;
   applyAnisotropy: (level: number, maxGpuAnisotropy: number) => void;
   dispose: () => void;
 }
@@ -69,16 +104,15 @@ interface AssetManifest {
   textures?: Partial<Record<TextureSlotName, ManifestTextureEntry>>;
   hdris?: Partial<Record<HdriSlotName, string>>;
   models?: Partial<Record<ModelSlotName, { url: string; role?: string; id?: string }>>;
+  characters?: Partial<Record<CharacterSlotName, string>>;
 }
 
 export type LoadProgressCallback = (progress01: number, label: string) => void;
 
 /**
- * Loads CC0 scanned PBR textures, 1K HDR environments (baked once via PMREMGenerator),
- * and low/mid-poly glTF props listed in `./assets-manifest.json`.
- *
+ * Loads human-made CC0 Poly Haven PBR textures (4K/2K), 2K HDR environments (PMREM),
+ * 39 photoscanned glTF props, AND MIT Microsoft Rocketbox rigged human/animal GLBs + animations.
  * Uses strictly relative `./` URLs so Vite `base: './'` and Electron `file://` work seamlessly.
- * Gracefully returns an empty fallback bundle if manifest or individual files are absent.
  */
 export async function loadCC0Assets(
   renderer: THREE.WebGLRenderer,
@@ -87,14 +121,34 @@ export async function loadCC0Assets(
   const textures: Partial<Record<TextureSlotName, ScannedPbrSet>> = {};
   const hdris: Partial<Record<HdriSlotName, THREE.Texture>> = {};
   const models: Partial<Record<ModelSlotName, GLTF>> = {};
+  const characters: Partial<Record<CharacterSlotName, GLTF>> = {};
   const allTextures: THREE.Texture[] = [];
   const pmremRTs: THREE.WebGLRenderTarget[] = [];
+
+  const applyAnisoToGltf = (gltf: GLTF | undefined, clamped: number) => {
+    if (!gltf) return;
+    gltf.scene.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m instanceof THREE.MeshStandardMaterial) {
+          for (const t of [m.map, m.normalMap, m.roughnessMap, m.metalnessMap, m.aoMap]) {
+            if (t && t.anisotropy !== clamped) {
+              t.anisotropy = clamped;
+              t.needsUpdate = true;
+            }
+          }
+        }
+      }
+    });
+  };
 
   const makeResult = (active: boolean): LoadedCC0Assets => ({
     active,
     textures,
     hdris,
     models,
+    characters,
     applyAnisotropy(level: number, maxGpuAnisotropy: number) {
       const clamped = level <= 0 ? 1 : Math.max(1, Math.min(level, maxGpuAnisotropy));
       for (const tex of allTextures) {
@@ -103,29 +157,13 @@ export async function loadCC0Assets(
           tex.needsUpdate = true;
         }
       }
-      // Also push anisotropy onto loaded glTF prop textures
-      for (const gltf of Object.values(models)) {
-        if (!gltf) continue;
-        gltf.scene.traverse((obj) => {
-          if (!(obj instanceof THREE.Mesh)) return;
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          for (const m of mats) {
-            if (m instanceof THREE.MeshStandardMaterial) {
-              for (const t of [m.map, m.normalMap, m.roughnessMap, m.metalnessMap, m.aoMap]) {
-                if (t && t.anisotropy !== clamped) {
-                  t.anisotropy = clamped;
-                  t.needsUpdate = true;
-                }
-              }
-            }
-          }
-        });
-      }
+      for (const gltf of Object.values(models)) applyAnisoToGltf(gltf, clamped);
+      for (const gltf of Object.values(characters)) applyAnisoToGltf(gltf, clamped);
     },
     dispose() {
       allTextures.forEach((t) => t.dispose());
       pmremRTs.forEach((rt) => rt.dispose());
-      for (const gltf of Object.values(models)) {
+      const disposeGltf = (gltf?: GLTF) => {
         gltf?.scene.traverse((obj) => {
           if (obj instanceof THREE.Mesh) {
             obj.geometry.dispose();
@@ -133,11 +171,13 @@ export async function loadCC0Assets(
             mats.forEach((m) => m.dispose());
           }
         });
-      }
+      };
+      for (const g of Object.values(models)) disposeGltf(g);
+      for (const g of Object.values(characters)) disposeGltf(g);
     },
   });
 
-  onProgress?.(0.04, 'Reading asset manifest...');
+  onProgress?.(0.03, 'Reading asset manifest…');
   let manifest: AssetManifest | null = null;
   try {
     const res = await fetch('./assets-manifest.json', { cache: 'no-cache' });
@@ -150,16 +190,19 @@ export async function loadCC0Assets(
   const texEntries = Object.entries(manifest.textures ?? {}) as Array<[TextureSlotName, ManifestTextureEntry]>;
   const hdriEntries = Object.entries(manifest.hdris ?? {}) as Array<[HdriSlotName, string]>;
   const modelEntries = Object.entries(manifest.models ?? {}) as Array<[ModelSlotName, { url: string }]>;
-  const totalSteps = Math.max(1, texEntries.length + hdriEntries.length + modelEntries.length);
+  const charEntries = Object.entries(manifest.characters ?? {}) as Array<[CharacterSlotName, string]>;
+  const totalSteps = Math.max(1, texEntries.length + hdriEntries.length + modelEntries.length + charEntries.length);
   let doneSteps = 0;
-  const tick = (label: string) => {
+  const tick = (phase: string, detail: string) => {
     doneSteps += 1;
-    onProgress?.(0.06 + (doneSteps / totalSteps) * 0.90, label);
+    onProgress?.(0.05 + (doneSteps / totalSteps) * 0.92, `${phase} · ${detail}`);
   };
 
   const texLoader = new THREE.TextureLoader();
   const rgbeLoader = new RGBELoader();
   const gltfLoader = new GLTFLoader();
+  await MeshoptDecoder.ready;
+  gltfLoader.setMeshoptDecoder(MeshoptDecoder);
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
   const defaultAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
@@ -182,64 +225,92 @@ export async function loadCC0Assets(
       );
     });
 
-  // 1. Load PBR texture sets in parallel batches
-  await Promise.all(
-    texEntries.map(async ([slot, entry]) => {
-      const [map, normalMap, roughnessMap, aoMap] = await Promise.all([
-        entry.map ? loadTex(entry.map, true) : Promise.resolve(undefined),
-        entry.normalMap ? loadTex(entry.normalMap, false) : Promise.resolve(undefined),
-        entry.roughnessMap ? loadTex(entry.roughnessMap, false) : Promise.resolve(undefined),
-        entry.aoMap ? loadTex(entry.aoMap, false) : Promise.resolve(undefined),
-      ]);
-      if (map || normalMap || roughnessMap || aoMap) {
-        textures[slot] = { map, normalMap, roughnessMap, aoMap };
-      }
-      tick(`Loading surface · ${slot.replace(/_/g, ' ')}`);
-    }),
-  );
+  // 1. PBR Surfaces (4K hero + 2K core/biome) — batched sequentially per 4 sets to stay memory-friendly
+  for (let i = 0; i < texEntries.length; i += 4) {
+    const batch = texEntries.slice(i, i + 4);
+    await Promise.all(
+      batch.map(async ([slot, entry]) => {
+        const [map, normalMap, roughnessMap, aoMap] = await Promise.all([
+          entry.map ? loadTex(entry.map, true) : Promise.resolve(undefined),
+          entry.normalMap ? loadTex(entry.normalMap, false) : Promise.resolve(undefined),
+          entry.roughnessMap ? loadTex(entry.roughnessMap, false) : Promise.resolve(undefined),
+          entry.aoMap ? loadTex(entry.aoMap, false) : Promise.resolve(undefined),
+        ]);
+        if (map || normalMap || roughnessMap || aoMap) {
+          textures[slot] = { map, normalMap, roughnessMap, aoMap };
+        }
+        tick('Loading PBR Surfaces', slot.replace(/_/g, ' '));
+      }),
+    );
+  }
 
-  // 2. Load 1K HDR environments & bake via PMREMGenerator once
-  await Promise.all(
-    hdriEntries.map(
-      ([slot, url]) =>
-        new Promise<void>((resolve) => {
-          rgbeLoader.load(
-            url,
-            (hdrTex) => {
-              hdrTex.mapping = THREE.EquirectangularReflectionMapping;
-              const envRT = pmrem.fromEquirectangular(hdrTex);
-              pmremRTs.push(envRT);
-              hdris[slot] = envRT.texture;
-              hdrTex.dispose();
-              tick(`Baking HDRI sky · ${slot}`);
-              resolve();
-            },
-            undefined,
-            () => {
-              tick(`HDRI fallback · ${slot}`);
-              resolve();
-            },
-          );
-        }),
-    ),
-  );
+  // 2. 2K HDR Environments -> PMREMGenerator
+  for (const [slot, url] of hdriEntries) {
+    await new Promise<void>((resolve) => {
+      rgbeLoader.load(
+        url,
+        (hdrTex) => {
+          hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+          const envRT = pmrem.fromEquirectangular(hdrTex);
+          pmremRTs.push(envRT);
+          hdris[slot] = envRT.texture;
+          hdrTex.dispose();
+          tick('Loading HDRI Skies', slot.replace(/_/g, ' '));
+          resolve();
+        },
+        undefined,
+        () => {
+          tick('Loading HDRI Skies', `${slot} (fallback)`);
+          resolve();
+        },
+      );
+    });
+  }
   pmrem.dispose();
 
-  // 3. Load low/mid-poly glTF props
+  // 3. Static Poly Haven glTF Props
+  for (let i = 0; i < modelEntries.length; i += 5) {
+    const batch = modelEntries.slice(i, i + 5);
+    await Promise.all(
+      batch.map(
+        ([slot, entry]) =>
+          new Promise<void>((resolve) => {
+            gltfLoader.load(
+              entry.url,
+              (gltf) => {
+                models[slot] = gltf;
+                tick('Loading World Props', slot.replace(/_/g, ' '));
+                resolve();
+              },
+              undefined,
+              () => {
+                tick('Loading World Props', `${slot} (skipped)`);
+                resolve();
+              },
+            );
+          }),
+      ),
+    );
+  }
+
+  // 4. MIT Rocketbox Rigged Characters & Shared Animations
   await Promise.all(
-    modelEntries.map(
-      ([slot, entry]) =>
+    charEntries.map(
+      ([slot, url]) =>
         new Promise<void>((resolve) => {
           gltfLoader.load(
-            entry.url,
+            url,
             (gltf) => {
-              models[slot] = gltf;
-              tick(`Loading model · ${slot.replace(/_/g, ' ')}`);
+              characters[slot] = gltf;
+              tick('Loading Characters', slot.replace(/_/g, ' '));
               resolve();
             },
             undefined,
-            () => {
-              tick(`Model skipped · ${slot.replace(/_/g, ' ')}`);
+            (err) => {
+              if (import.meta.env.DEV) {
+                console.warn(`[assetLoader] Failed to load character '${slot}' (${url}):`, err);
+              }
+              tick('Loading Characters', `${slot} (fallback)`);
               resolve();
             },
           );
@@ -247,10 +318,11 @@ export async function loadCC0Assets(
     ),
   );
 
-  onProgress?.(1.0, 'Entering Ridge 9...');
+  onProgress?.(1.0, 'Entering Ridge 9…');
   const hasAny =
     Object.keys(textures).length > 0 ||
     Object.keys(hdris).length > 0 ||
-    Object.keys(models).length > 0;
+    Object.keys(models).length > 0 ||
+    Object.keys(characters).length > 0;
   return makeResult(hasAny);
 }

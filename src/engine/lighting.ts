@@ -518,7 +518,7 @@ export function createLightingRig(
       p.id === 1 ? 'sunset'
         : p.id === 2 ? 'twilight'
           : p.id === 3 ? 'night'
-            : p.id === 4 ? 'sunset'
+            : p.id === 4 ? (hdriMap.dawn ? 'dawn' : 'sunset')
               : 'overcast';
     const scannedEnv = hdriMap[slot];
     if (scannedEnv) {

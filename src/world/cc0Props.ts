@@ -157,13 +157,52 @@ export function createCC0WorldProps(
     propCount += 1;
   }
 
+  // M12 Cabin storytelling props (vintage oil lamp, enamel pot, food cans, candlestick, ammo box)
+  const oilLamp = buildNormalizedProp(assets, 'vintage_oil_lamp', 0.28, { castShadow: true, receiveShadow: true });
+  if (oilLamp) {
+    oilLamp.position.set(TOWER_POS.x + 0.92, TOWER_DECK_Y + 0.80, TOWER_POS.z - 2.02);
+    oilLamp.rotation.y = -0.35;
+    group.add(oilLamp);
+    propCount += 1;
+  }
+  const cans = buildNormalizedProp(assets, 'food_cans', 0.14, { castShadow: false, receiveShadow: true });
+  if (cans) {
+    cans.position.set(TOWER_POS.x - 1.52, TOWER_DECK_Y + 0.69, TOWER_POS.z + 1.88);
+    cans.rotation.y = 0.4;
+    group.add(cans);
+    propCount += 1;
+  }
+  const enamelPot = buildNormalizedProp(assets, 'enamel_pot', 0.20, { castShadow: true, receiveShadow: true });
+  if (enamelPot) {
+    enamelPot.position.set(TOWER_POS.x + 1.82, TOWER_DECK_Y + 0.86, TOWER_POS.z + 1.56);
+    group.add(enamelPot);
+    propCount += 1;
+  }
+  const ammoBox = buildNormalizedProp(assets, 'ammo_box', 0.22, { castShadow: true, receiveShadow: true });
+  if (ammoBox) {
+    ammoBox.position.set(TOWER_POS.x + 1.44, TOWER_DECK_Y + 0.03, TOWER_POS.z + 1.05);
+    ammoBox.rotation.y = 0.28;
+    group.add(ammoBox);
+    propCount += 1;
+  }
+  const deckLantern = buildNormalizedProp(assets, 'lantern_iron', 0.34, { castShadow: false, receiveShadow: true });
+  if (deckLantern) {
+    deckLantern.position.set(TOWER_POS.x - 2.82, TOWER_DECK_Y + 0.03, TOWER_POS.z - 2.82);
+    addLanternFlame(deckLantern, 0.12, 0.55);
+    group.add(deckLantern);
+    propCount += 1;
+  }
+
   // ---------------------------------------------------------------------------
   // 2. Ground Compound Hero Props (Generator Shed, Woodpile, Campfire, Jeep Bay)
   // ---------------------------------------------------------------------------
   const gs = COMPOUND_LAYOUT.generatorShed;
   addTerrainProp('barrel', gs.x + 3.45, gs.z + 1.75, 0.92, 0.4, 0.05, { radiusCollider: 0.42 });
-  addTerrainProp('barrel', gs.x + 2.85, gs.z + 2.45, 0.92, 1.9, 0.05, { radiusCollider: 0.42 });
+  addTerrainProp('barrel_b', gs.x + 2.85, gs.z + 2.45, 0.92, 1.9, 0.05, { radiusCollider: 0.42 });
   addTerrainProp('wooden_crate', gs.x - 3.05, gs.z - 0.85, 0.72, 0.25, 0.06, { radiusCollider: 0.5 });
+  addTerrainProp('oil_can', gs.x + 2.25, gs.z + 2.15, 0.30, 0.75, 0.02);
+  addTerrainProp('sledgehammer', gs.x - 2.65, gs.z + 1.35, 0.92, 1.15, 0.03);
+  addTerrainProp('wooden_crate_b', gs.x - 2.15, gs.z + 2.25, 0.68, -0.45, 0.05, { radiusCollider: 0.46 });
 
   const fw = COMPOUND_LAYOUT.woodpile;
   addTerrainProp('wooden_crate', fw.x + 2.05, fw.z + 0.15, 0.62, -0.32, 0.05, { radiusCollider: 0.45 });
@@ -171,45 +210,85 @@ export function createCC0WorldProps(
   if (hatchet) {
     hatchet.rotation.z = 0.35;
   }
+  addTerrainProp('wooden_axe', fw.x - 1.55, fw.z + 0.35, 0.92, -0.65, 0.04);
 
   const fc = COMPOUND_LAYOUT.campfire;
   addTerrainProp('wooden_bucket', fc.x + 2.05, fc.z + 1.15, 0.38, 1.2, 0.04);
+  addTerrainProp('picnic_table', fc.x + 4.35, fc.z - 1.15, 0.86, -0.52, 0.05, { radiusCollider: 0.95 });
+  addTerrainProp('painted_bench', fc.x - 2.45, fc.z - 1.25, 0.84, 0.82, 0.04, { radiusCollider: 0.65 });
+  addTerrainProp('barrel_stove', fc.x + 2.85, fc.z - 2.55, 1.02, 0.35, 0.05, { radiusCollider: 0.48 });
   const campLantern = addTerrainProp('wooden_lantern', fc.x - 1.75, fc.z + 1.45, 0.42, 0.3, 0.03, { castShadow: false });
   if (campLantern) addLanternFlame(campLantern, 0.15, 0.75);
 
+  // Scenic MIT Rocketbox Roe Deer standing quietly near meadow clearing edge
+  const deerGltf = assets.characters.deer_roe;
+  if (deerGltf) {
+    const deer = deerGltf.scene.clone(true);
+    deer.updateMatrixWorld(true);
+    const db = new THREE.Box3().setFromObject(deer);
+    const ds = new THREE.Vector3();
+    db.getSize(ds);
+    const sc = ds.y > 0.05 ? 1.12 / ds.y : 1.0;
+    deer.scale.setScalar(sc);
+    const dx = -22.5;
+    const dz = -38.5;
+    deer.position.set(dx, getTerrainHeight(dx, dz) - db.min.y * sc - 0.04, dz);
+    deer.rotation.y = 1.15;
+    deer.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+    });
+    group.add(deer);
+    propCount += 1;
+  }
+
   // ---------------------------------------------------------------------------
-  // 3. North Shore Cabin Porch / Shoreline Props
+  // 3. North Shore Cabin Porch / Shoreline & East Radio Shed Props
   // ---------------------------------------------------------------------------
   const cab = LANDMARKS.cabin;
   addTerrainProp('wooden_crate', cab.x - 4.1, cab.z + 4.4, 0.76, 0.18, 0.05);
   addTerrainProp('barrel', cab.x + 4.1, cab.z + 3.9, 0.92, -0.7, 0.05);
   addTerrainProp('wooden_bucket', cab.x + 2.8, cab.z + 5.1, 0.38, 2.2, 0.04);
+  addTerrainProp('painted_bench', cab.x - 3.0, cab.z + 5.8, 0.84, 0.15, 0.04);
+  addTerrainProp('wooden_axe', cab.x + 4.8, cab.z + 3.2, 0.92, 0.9, 0.04);
   const dockLantern = addTerrainProp('wooden_lantern', cab.x + 0.6, cab.z + 6.9, 0.44, -0.4, 0.03, { castShadow: false });
   if (dockLantern) addLanternFlame(dockLantern, 0.16, 0.95);
 
+  const rs = LANDMARKS.radioTower;
+  addTerrainProp('wooden_crate_b', rs.x - 6.5, rs.z + 5.2, 0.78, 0.35, 0.05);
+  addTerrainProp('barrel_b', rs.x - 5.4, rs.z + 6.1, 0.92, 1.1, 0.05);
+  addTerrainProp('street_lamp', rs.x - 3.5, rs.z + 7.5, 3.8, -0.2, 0.08, { castShadow: false });
+
   // ---------------------------------------------------------------------------
-  // 4. Photoscanned Nature Clutter (boulders, fallen deadwood, ferns, shrubs)
+  // 4. Photoscanned Nature Clutter (boulders, mossy rocks, stumps, fallen deadwood, ferns, shrubs)
   // ---------------------------------------------------------------------------
   const rng = mulberry32(1099);
 
-  // Hero boulders & outcrops around West cliff base, shoreline & clearing flanks
+  // Hero boulders, mossy rocks & tree stumps around West cliff base, shoreline & clearing flanks
   const heroBoulders: Array<[number, number, number, ModelSlotName]> = [
     [-26, -12, 2.1, 'rock_boulder_a'],
     [-34, 16, 2.8, 'rock_boulder_b'],
-    [28, -22, 2.3, 'rock_boulder_a'],
+    [-38, -28, 2.4, 'rock_moss_a'],
+    [28, -22, 2.3, 'rock_boulder_c'],
+    [36, 4, 2.2, 'rock_moss_b'],
     [32, 18, 1.9, 'rock_boulder_b'],
     [-58, -56, 3.2, 'rock_boulder_b'],
     [68, -62, 2.9, 'rock_boulder_a'],
-    [-270, 22, 4.8, 'rock_boulder_b'],
+    [-270, 22, 4.8, 'rock_cliff_tall'],
     [-295, 58, 5.4, 'rock_boulder_a'],
-    [16, -295, 2.4, 'rock_boulder_a'],
-    [-18, -308, 2.6, 'rock_boulder_b'],
+    [16, -295, 2.4, 'rock_moss_a'],
+    [-18, -308, 2.6, 'rock_boulder_c'],
+    [-15, 29, 0.95, 'tree_stump_a'],
+    [24, 13, 0.88, 'tree_stump_b'],
+    [-31, -8, 1.05, 'tree_stump_a'],
   ];
   for (const [bx, bz, bh, slot] of heroBoulders) {
-    addTerrainProp(slot, bx, bz, bh, rng() * Math.PI * 2, bh * 0.24, {
+    addTerrainProp(slot, bx, bz, bh, rng() * Math.PI * 2, bh * 0.22, {
       castShadow: true,
       receiveShadow: true,
-      radiusCollider: bh * 0.48,
+      radiusCollider: slot.startsWith('tree_stump') ? 0.55 : bh * 0.45,
       colorMul: 0.92 + rng() * 0.16,
     });
   }
